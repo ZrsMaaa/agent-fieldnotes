@@ -1,5 +1,7 @@
 # ClaimCheck · 把财报答案核对到单元格
 
+本文保留实验时的代码和样本。要在自己的项目中使用 CLI 或 Python API，请查看独立维护的 [ClaimCheck](https://github.com/ZrsMaaa/claimcheck)。
+
 问题问的是苹果全年营收，Agent 却交回第四季度营收。它准确抄下了金额，还附了正确的行和列。仅比对答案和引用，这个答复会通过。把用户要求的期间作为独立输入再核对一次，程序才会报告 `target.period`。
 
 ## 一分钟复跑

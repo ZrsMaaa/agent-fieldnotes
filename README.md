@@ -4,7 +4,7 @@
 
 ## 先跑一个项目 · ClaimCheck 财报引用复核器
 
-**数字和出处都对，答案仍可能答非所问。** ClaimCheck 把用户问的期间、Agent 声称的期间和被引用单元格的列标题一起核对。苹果的例子里，程序能指出“第四季度金额回答了全年问题”，并返回原表的列标题。输入是结构化 JSON，支持命令行和 Python 调用。[一分钟演示与设计取舍](experiments/006-claim-check/) · [源码](claimcheck/) · [持续集成](https://github.com/ZrsMaaa/agent-fieldnotes/actions/workflows/claimcheck.yml)
+**数字和出处都对，答案仍可能答非所问。** ClaimCheck 把用户问的期间、Agent 声称的期间和被引用单元格的列标题一起核对。苹果的例子里，程序能指出“第四季度金额回答了全年问题”，并返回原表的列标题。安装、集成和后续更新请看独立项目。这里保留最初的实现与数据，以便复跑已发布的结果。[ClaimCheck 独立仓库](https://github.com/ZrsMaaa/claimcheck) · [设计取舍与三家公司的实验](experiments/006-claim-check/)
 
 在仓库根目录，用 Python 3.11+ 即可离线复跑三个发行人的案例。
 
@@ -27,3 +27,7 @@ python experiments/006-claim-check/replay.py
 这批实验用的是公开报表和本地软件。AG2 交接使用可复现的规则，未调用付费模型。索引实验只测稀疏矩阵的存储和首条检索结果。每篇都提供依赖版本、运行命令和输出，原始报告由脚本从发行人获取。
 
 第二期在这些实验上实现了 ClaimCheck，并引入亚马逊公告作独立对照。金融问答和数值推理已有 FinQA 等公开基准；这个项目关注一个更窄的接口，即一个具体单元格能否支持答案，以及答案是否响应了原问题。[亚马逊原表与快照](experiments/006-claim-check/new-issuer/) · [FinQA](https://github.com/czyssrs/FinQA)
+
+## 开发工具 · 对照 README 和实际发布包
+
+体验 KB Arena 时，按源码文档运行命令，才发现 PyPI 0.11.0 还没有对应模块。我们用这个案例和 PyPA build 的正常案例验证了一个小工具：输入 Markdown 和 wheel，它能指出命令的行号，以及发布包里对应的入口文件。项目中保留了两个固定版本的下载地址和文件摘要。[readme-wheel-check 独立仓库](https://github.com/ZrsMaaa/readme-wheel-check) · [原始文档修正 PR](https://github.com/xmpuspus/kb-arena/pull/98)
