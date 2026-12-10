@@ -1,0 +1,31 @@
+name: ClaimCheck
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run public CLI contract tests
+        run: python -m unittest discover -s tests -v
+      - name: Rebuild local evidence from the recorded parser outputs
+        run: |
+          python experiments/006-claim-check/build_examples.py
+          git diff --exit-code -- experiments/006-claim-check/apple.json experiments/006-claim-check/microsoft.json
+      - name: Verify a cited annual figure
+        run: >
+          python -m claimcheck
+          --target experiments/006-claim-check/annual-question.json
+          --claim experiments/006-claim-check/correct-year.json
+          --evidence experiments/006-claim-check/apple.json
+      - name: Replay model answers and labelled controls
+        run: python experiments/006-claim-check/replay.py

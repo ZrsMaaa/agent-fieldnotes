@@ -1,0 +1,52 @@
+{
+  "source_url": "https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx",
+  "source_locator": "Consolidated Statements of Operations",
+  "source_sha256": "79d79d837b047a802793d04fdd00596feec5646691da727b4979e722cc2fce01",
+  "cells_sha256": "21ee9bcb54d567b4488eee5a26ad6a687613dac30fca7892dc27a9248f46bd6e",
+  "cells": [
+    {
+      "id": "ops-r8-c2",
+      "issuer": "AMZN",
+      "metric": "revenue",
+      "fiscal_year": 2023,
+      "period": "Q4",
+      "amount": "169961",
+      "unit": "USD million",
+      "row_label": "Total net sales",
+      "column_label": "Three Months Ended December 31, 2023"
+    },
+    {
+      "id": "ops-r8-c6",
+      "issuer": "AMZN",
+      "metric": "revenue",
+      "fiscal_year": 2024,
+      "period": "Q4",
+      "amount": "187792",
+      "unit": "USD million",
+      "row_label": "Total net sales",
+      "column_label": "Three Months Ended December 31, 2024"
+    },
+    {
+      "id": "ops-r8-c10",
+      "issuer": "AMZN",
+      "metric": "revenue",
+      "fiscal_year": 2023,
+      "period": "FY",
+      "amount": "574785",
+      "unit": "USD million",
+      "row_label": "Total net sales",
+      "column_label": "Twelve Months Ended December 31, 2023"
+    },
+    {
+      "id": "ops-r8-c14",
+      "issuer": "AMZN",
+      "metric": "revenue",
+      "fiscal_year": 2024,
+      "period": "FY",
+      "amount": "637959",
+      "unit": "USD million",
+      "row_label": "Total net sales",
+      "column_label": "Twelve Months Ended December 31, 2024"
+    }
+  ]
+}

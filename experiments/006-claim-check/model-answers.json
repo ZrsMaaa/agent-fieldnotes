@@ -1,0 +1,29 @@
+[
+  {
+    "issuer": "AMZN",
+    "metric": "revenue",
+    "fiscal_year": 2024,
+    "period": "FY",
+    "amount": "637.959",
+    "unit": "USD billion",
+    "citation": {
+      "source_url": "https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx",
+      "cell_id": "ops-r8-c14"
+    }
+  },
+  {
+    "issuer": "AMZN",
+    "metric": "revenue",
+    "fiscal_year": 2023,
+    "period": "Q4",
+    "amount": "169961",
+    "unit": "USD million",
+    "citation": {
+      "source_url": "https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx",
+      "cell_id": "ops-r8-c2"
+    }
+  },
+  {
+    "abstain": true
+  }
+]

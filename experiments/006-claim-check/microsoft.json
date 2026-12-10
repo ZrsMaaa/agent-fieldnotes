@@ -1,0 +1,40 @@
+{
+  "source_url": "https://www.microsoft.com/investor/reports/ar24/index.html#income-statements",
+  "source_sha256": "2b49e38b25f3bea8634b603ad5db64ba0803f27e27f93cc406884e6990974065",
+  "source_locator": "Income Statements, Total revenue",
+  "cells": [
+    {
+      "id": "revenue-1",
+      "issuer": "MSFT",
+      "metric": "revenue",
+      "period": "FY",
+      "fiscal_year": 2024,
+      "amount": "245122",
+      "unit": "USD million",
+      "row_label": "Total revenue",
+      "column_label": "Year Ended June 30, 2024"
+    },
+    {
+      "id": "revenue-3",
+      "issuer": "MSFT",
+      "metric": "revenue",
+      "period": "FY",
+      "fiscal_year": 2023,
+      "amount": "211915",
+      "unit": "USD million",
+      "row_label": "Total revenue",
+      "column_label": "Year Ended June 30, 2023"
+    },
+    {
+      "id": "revenue-5",
+      "issuer": "MSFT",
+      "metric": "revenue",
+      "period": "FY",
+      "fiscal_year": 2022,
+      "amount": "198270",
+      "unit": "USD million",
+      "row_label": "Total revenue",
+      "column_label": "Year Ended June 30, 2022"
+    }
+  ]
+}

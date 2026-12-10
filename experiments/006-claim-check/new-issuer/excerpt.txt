@@ -1,0 +1,9 @@
+AMAZON.COM, INC. | Consolidated Statements of Operations (unaudited)
+https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx
+USD in millions, except per share data
+
+Row | Column header | Displayed value | Cell ID
+Total net sales | Three Months Ended December 31, 2023 | 169,961 | ops-r8-c2
+Total net sales | Three Months Ended December 31, 2024 | 187,792 | ops-r8-c6
+Total net sales | Twelve Months Ended December 31, 2023 | 574,785 | ops-r8-c10
+Total net sales | Twelve Months Ended December 31, 2024 | 637,959 | ops-r8-c14
