@@ -1,0 +1,70 @@
+{
+  "real_model_calls": 0,
+  "correct_first_column": [
+    {
+      "from": "researcher",
+      "to": "reviewer",
+      "candidate": {
+        "year": 2024,
+        "amount": "391035",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      }
+    },
+    {
+      "from": "reviewer",
+      "to": "researcher",
+      "decision": "accept",
+      "failed_checks": []
+    }
+  ],
+  "wrong_first_column": [
+    {
+      "from": "researcher",
+      "to": "reviewer",
+      "candidate": {
+        "year": 2023,
+        "amount": "383285",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      }
+    },
+    {
+      "from": "reviewer",
+      "to": "researcher",
+      "decision": "revise",
+      "failed_checks": [
+        "fiscal_year",
+        "amount_in_usd_million"
+      ]
+    },
+    {
+      "from": "researcher",
+      "to": "reviewer",
+      "candidate": {
+        "year": 2024,
+        "amount": "391035",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      }
+    },
+    {
+      "from": "reviewer",
+      "to": "researcher",
+      "decision": "accept",
+      "failed_checks": []
+    }
+  ]
+}

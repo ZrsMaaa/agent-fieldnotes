@@ -1,0 +1,108 @@
+{
+  "issuer": "Apple Inc.",
+  "source_kind": "issuer quarterly earnings materials",
+  "tools": {
+    "requests": "2.32.3",
+    "beautifulsoup4": "4.13.4",
+    "pypdf": "5.5.0"
+  },
+  "source_statements": [
+    {
+      "year": 2023,
+      "release_url": "https://www.apple.com/newsroom/2023/11/apple-reports-fourth-quarter-results/",
+      "pdf_url": "https://www.apple.com/newsroom/pdfs/fy2023-q4/FY23_Q4_Consolidated_Financial_Statements.pdf#page=1",
+      "pdf_sha256": "db786041d2e0f87d77a731323a56a3baa3457750fdfe8c61d88264f1465f4234",
+      "page": 1,
+      "table": "CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS",
+      "unaudited": true,
+      "metric": "Total net sales",
+      "unit": "USD millions",
+      "column_groups": [
+        "Three Months Ended",
+        "Twelve Months Ended"
+      ],
+      "period_ends": [
+        "2023-09-30",
+        "2022-09-24",
+        "2023-09-30",
+        "2022-09-24"
+      ],
+      "raw_label": "Total  net  sal es (1)",
+      "table_order_values": [
+        89498,
+        90146,
+        383285,
+        394328
+      ]
+    },
+    {
+      "year": 2024,
+      "release_url": "https://www.apple.com/newsroom/2024/10/apple-reports-fourth-quarter-results/",
+      "pdf_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1",
+      "pdf_sha256": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c",
+      "page": 1,
+      "table": "CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS",
+      "unaudited": true,
+      "metric": "Total net sales",
+      "unit": "USD millions",
+      "column_groups": [
+        "Three Months Ended",
+        "Twelve Months Ended"
+      ],
+      "period_ends": [
+        "2024-09-28",
+        "2023-09-30",
+        "2024-09-28",
+        "2023-09-30"
+      ],
+      "raw_label": "Total  net  sal es (1)",
+      "table_order_values": [
+        94930,
+        89498,
+        391035,
+        383285
+      ]
+    },
+    {
+      "year": 2025,
+      "release_url": "https://www.apple.com/newsroom/2025/10/apple-reports-fourth-quarter-results/",
+      "pdf_url": "https://www.apple.com/newsroom/pdfs/fy2025-q4/FY25_Q4_Consolidated_Financial_Statements.pdf#page=1",
+      "pdf_sha256": "43e7f0730b3cce0fc37301a2f43c29712bbde6ab299d97c6df345fd0c754508a",
+      "page": 1,
+      "table": "CONDENSED CONSOLIDATED STATEMENTS OF OPERATIONS",
+      "unaudited": true,
+      "metric": "Total net sales",
+      "unit": "USD millions",
+      "column_groups": [
+        "Three Months Ended",
+        "Twelve Months Ended"
+      ],
+      "period_ends": [
+        "2025-09-27",
+        "2024-09-28",
+        "2025-09-27",
+        "2024-09-28"
+      ],
+      "raw_label": "Total net sales (1)",
+      "table_order_values": [
+        102466,
+        94930,
+        416161,
+        391035
+      ]
+    }
+  ],
+  "annual_usd_millions_fy2024_fy2023": [
+    391035,
+    383285
+  ],
+  "annual_period_end_dates_fy2024_fy2023": [
+    "2024-09-28",
+    "2023-09-30"
+  ],
+  "computed_growth_percent_rounded": "2.02",
+  "cross_checks": [
+    "FY2023 value and date match the FY2023 release",
+    "FY2024 value and date match the comparative column in the FY2025 release"
+  ]
+}

@@ -1,0 +1,152 @@
+{
+  "framework": "ag2 1.4.1",
+  "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+  "fixture_count": 8,
+  "agreement_with_authored_labels": {
+    "digits_only": 3,
+    "year_unit_and_citation": 8
+  },
+  "real_model_calls": 0,
+  "fixtures": {
+    "correct_2024": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2024,
+        "amount": "391035",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      },
+      "should_accept": true,
+      "accept": {
+        "digits_only": true,
+        "year_unit_and_citation": true
+      }
+    },
+    "correct_2023": {
+      "question": "What were Apple's total net sales in fiscal 2023? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2023,
+        "amount": "383285",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      },
+      "should_accept": true,
+      "accept": {
+        "digits_only": true,
+        "year_unit_and_citation": true
+      }
+    },
+    "previous_year_answer": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2023,
+        "amount": "383285",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      },
+      "should_accept": false,
+      "accept": {
+        "digits_only": false,
+        "year_unit_and_citation": false
+      }
+    },
+    "wrong_year_same_digits": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2023,
+        "amount": "391035",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      },
+      "should_accept": false,
+      "accept": {
+        "digits_only": true,
+        "year_unit_and_citation": false
+      }
+    },
+    "wrong_unit": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2024,
+        "amount": "391035",
+        "unit": "USD billion",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      },
+      "should_accept": false,
+      "accept": {
+        "digits_only": true,
+        "year_unit_and_citation": false
+      }
+    },
+    "missing_source": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2024,
+        "amount": "391035",
+        "unit": "USD million",
+        "citation": null
+      },
+      "should_accept": false,
+      "accept": {
+        "digits_only": true,
+        "year_unit_and_citation": false
+      }
+    },
+    "unrelated_row_in_same_filing": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2024,
+        "amount": "391035",
+        "unit": "USD million",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Net income"
+        }
+      },
+      "should_accept": false,
+      "accept": {
+        "digits_only": true,
+        "year_unit_and_citation": false
+      }
+    },
+    "equivalent_in_billions": {
+      "question": "What were Apple's total net sales in fiscal 2024? Cite the filing table and row.",
+      "scripted_answer": {
+        "year": 2024,
+        "amount": "391.035",
+        "unit": "USD billion",
+        "citation": {
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+          "table": "Consolidated Statements of Operations",
+          "row": "Total net sales"
+        }
+      },
+      "should_accept": true,
+      "accept": {
+        "digits_only": false,
+        "year_unit_and_citation": true
+      }
+    }
+  }
+}

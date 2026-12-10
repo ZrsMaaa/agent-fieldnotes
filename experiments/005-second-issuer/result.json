@@ -1,0 +1,38 @@
+{
+  "source_url": "https://www.microsoft.com/investor/reports/ar24/index.html#income-statements",
+  "source_sha256": "2b49e38b25f3bea8634b603ad5db64ba0803f27e27f93cc406884e6990974065",
+  "issuer": "Microsoft Corporation",
+  "metric": "Total revenue",
+  "unit": "USD millions",
+  "period_heading": "Year Ended June 30,",
+  "raw_header_cells": [
+    "Year Ended June 30,",
+    "2024",
+    "",
+    "2023",
+    "",
+    "2022"
+  ],
+  "raw_revenue_cells": [
+    "Total revenue",
+    "245,122",
+    "",
+    "211,915",
+    "",
+    "198,270"
+  ],
+  "number_of_numeric_columns": 3,
+  "annual_amounts_by_year": {
+    "2024": 245122,
+    "2023": 211915,
+    "2022": 198270
+  },
+  "apple_four_column_slice_applied_to_numeric_columns": [
+    198270
+  ],
+  "fixed_slice_matches_two_target_years": false,
+  "tools": {
+    "requests": "2.32.3",
+    "beautifulsoup4": "4.13.4"
+  }
+}
