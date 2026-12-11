@@ -38,6 +38,21 @@ def _revision_request(task_id, revision, target_json, candidate_json, feedback_j
             "feedback": json.loads(feedback_json) if feedback_json is not None else None}
 
 
+def _claim_returned(db, row, ttl_seconds, not_after_ns):
+    now, expires = _lease_window(ttl_seconds, not_after_ns)
+    if row is None or expires <= now:
+        return None
+    task_id, revision, target, candidate, feedback = row
+    token = secrets.token_hex(16)
+    written = db.execute("""INSERT INTO revision_claims(task_id, revision, token, expires_at_ns)
+        VALUES (?, ?, ?, ?) ON CONFLICT(task_id, revision) DO UPDATE
+        SET token = excluded.token, expires_at_ns = excluded.expires_at_ns
+        WHERE revision_claims.expires_at_ns <= ?""", (task_id, revision, token, expires, now))
+    if written.rowcount == 0:
+        return None
+    return {**_revision_request(task_id, revision, target, candidate, feedback), "token": token}
+
+
 def _record_json(record):
     if not isinstance(record, dict):
         raise ValueError("Targets and candidates must be JSON objects")
@@ -239,17 +254,29 @@ class ReviewStore:
             raise ValueError("expected_revision must be a nonnegative SQLite integer")
         with self._write() as db:
             target, revision, candidate, decision, feedback = _head(db, task_id)
-            now, expires = _lease_window(ttl_seconds, not_after_ns)
-            if expires <= now or revision != expected_revision or decision != "revise":
-                return None
-            token = secrets.token_hex(16)
-            written = db.execute("""INSERT INTO revision_claims(task_id, revision, token, expires_at_ns)
-                VALUES (?, ?, ?, ?) ON CONFLICT(task_id, revision) DO UPDATE
-                SET token = excluded.token, expires_at_ns = excluded.expires_at_ns
-                WHERE revision_claims.expires_at_ns <= ?""", (task_id, revision, token, expires, now))
-            if written.rowcount == 0:
-                return None
-            return {**_revision_request(task_id, revision, target, candidate, feedback), "token": token}
+            row = None
+            if revision == expected_revision and decision == "revise":
+                row = (task_id, revision, target, candidate, feedback)
+            return _claim_returned(db, row, ttl_seconds, not_after_ns)
+
+    def claim_next_revision(self, *, ttl_seconds=120, not_after_ns=None):
+        """Claim one available returned draft in task-ID order, or return None.
+
+        Selection and lease acquisition share one write transaction. The result
+        has the same ticket, feedback and token as claim_revision.
+        """
+        with self._write() as db:
+            # Drive the lookup in task order so LIMIT can stop at the first
+            # available head even in a database without ANALYZE statistics.
+            row = db.execute("""SELECT t.id, r.revision, t.target, r.candidate, r.feedback
+                FROM tasks AS t CROSS JOIN revisions AS r ON r.task_id = t.id
+                    AND r.revision = (SELECT MAX(revision) FROM revisions WHERE task_id = t.id)
+                WHERE r.decision = 'revise' AND NOT EXISTS (
+                        SELECT 1 FROM revision_claims AS c
+                        WHERE c.task_id = t.id AND c.revision = r.revision AND c.expires_at_ns > ?
+                    )
+                ORDER BY t.id LIMIT 1""", (time.time_ns(),)).fetchone()
+            return _claim_returned(db, row, ttl_seconds, not_after_ns)
 
     def renew_revision(self, task_id, expected_revision, token, *, ttl_seconds=120, not_after_ns=None):
         """Extend the matching live claim, up to an optional Unix epoch nanosecond deadline.

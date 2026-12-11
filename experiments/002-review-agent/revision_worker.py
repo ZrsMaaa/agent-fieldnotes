@@ -38,6 +38,16 @@ async def run_revision(store, task_id, expected_revision, generate, *, ttl_secon
     its late result cannot initiate a write. A submit already dispatched to SQLite
     may have committed and can be replayed using the same candidate.
     """
+    claim = partial(store.claim_revision, task_id, expected_revision)
+    return await _run_claim(store, claim, generate, ttl_seconds, timeout_seconds)
+
+
+async def run_next_revision(store, generate, *, ttl_seconds=120, timeout_seconds=300):
+    """Find and run one available revision using the same lease and budget as run_revision."""
+    return await _run_claim(store, store.claim_next_revision, generate, ttl_seconds, timeout_seconds)
+
+
+async def _run_claim(store, claim, generate, ttl_seconds, timeout_seconds):
     if type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= 2**63 - 1:
         raise ValueError("timeout_seconds must be finite and positive")
     not_after_ns = time.time_ns() + int(timeout_seconds * 1_000_000_000)
@@ -45,18 +55,20 @@ async def run_revision(store, task_id, expected_revision, generate, *, ttl_secon
     deadline = loop.time() + timeout_seconds
     lease = {"ttl_seconds": ttl_seconds, "not_after_ns": not_after_ns}
     async with asyncio.timeout_at(deadline):
-        job = await _store_call(store.claim_revision, task_id, expected_revision, **lease)
+        job = await _store_call(claim, **lease)
         if loop.time() >= deadline or time.time_ns() >= not_after_ns:
             raise TimeoutError("Revision claim exceeded its time budget")
         if job is None:
             return None
 
+        task_id, expected_revision = job["ticket"]["task_id"], job["ticket"]["revision"]
+        token = job["token"]
         call = asyncio.create_task(generate(job))
         try:
             while not call.done():
                 done, _ = await asyncio.wait({call}, timeout=ttl_seconds / 3)
                 if not done:
-                    owned = await _store_call(store.renew_revision, task_id, expected_revision, job["token"], **lease)
+                    owned = await _store_call(store.renew_revision, task_id, expected_revision, token, **lease)
                     if not owned:
                         if call.done():
                             call.result()  # Preserve an error raised during renewal.
@@ -67,7 +79,7 @@ async def run_revision(store, task_id, expected_revision, generate, *, ttl_secon
             candidate = call.result()
             if loop.time() >= deadline or time.time_ns() >= not_after_ns:
                 raise TimeoutError("Revision generation exceeded its time budget")
-            return await _store_call(store.submit, task_id, expected_revision, candidate, claim_token=job["token"])
+            return await _store_call(store.submit, task_id, expected_revision, candidate, claim_token=token)
         finally:
             if not call.done():
                 call.cancel()
