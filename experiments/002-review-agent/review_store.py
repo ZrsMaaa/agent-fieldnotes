@@ -37,7 +37,7 @@ def _record_json(record):
     return _json(record)
 
 
-def _valid_revision(value):
+def _nonnegative_sqlite_integer(value):
     return type(value) is int and 0 <= value <= 2**63 - 1
 
 
@@ -93,7 +93,7 @@ class ReviewStore:
 
     def submit(self, task_id, expected_revision, candidate):
         """Append to the expected head, or replay the receipt for the same append."""
-        if not _valid_revision(expected_revision) or expected_revision == 2**63 - 1:
+        if not _nonnegative_sqlite_integer(expected_revision) or expected_revision == 2**63 - 1:
             raise ValueError("expected_revision must be a nonnegative incrementable SQLite integer")
         candidate_json = _record_json(candidate)
         revision = expected_revision + 1
@@ -117,7 +117,7 @@ class ReviewStore:
             return "invalid"
         task_id = ticket.get("task_id")
         revision = ticket.get("revision")
-        if not isinstance(task_id, str) or not _valid_revision(revision) or revision == 0:
+        if not isinstance(task_id, str) or not _nonnegative_sqlite_integer(revision) or revision == 0:
             return "invalid"
         try:
             supplied = _json(ticket)
@@ -158,3 +158,21 @@ class ReviewStore:
         if revision is None or decision is not None:
             return None
         return _ticket(task_id, revision, target, candidate)
+
+    def pending_page(self, *, after=None, limit=100):
+        """Return current pending tickets in task-ID order, strictly after the cursor.
+
+        Reading does not claim a ticket. Start another pass from None to discover
+        work added for a task whose ID this pass has already visited.
+        """
+        if not _nonnegative_sqlite_integer(limit) or limit == 0:
+            raise ValueError("limit must be a positive SQLite integer")
+        cursor = "" if after is None else _task_id(after)
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT t.id, r.revision, t.target, r.candidate
+                FROM tasks AS t JOIN revisions AS r ON r.task_id = t.id
+                WHERE t.id > ? AND r.revision = (
+                    SELECT MAX(revision) FROM revisions WHERE task_id = t.id
+                ) AND r.decision IS NULL
+                ORDER BY t.id LIMIT ?""", (cursor, limit)).fetchall()
+        return [_ticket(*row) for row in rows]

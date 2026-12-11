@@ -12,6 +12,9 @@ from review_store import ReviewStore
 
 def race_operation(db, operation, payload, ready, start, answers):
     store = ReviewStore(db)
+    if operation == "discover_and_accept":
+        payload, = store.pending_page(limit=1)
+        operation = "accept"
     ready.put(True)
     if not start.wait(15):
         raise RuntimeError("Parent did not release the race")
@@ -169,7 +172,7 @@ class ReviewStoreTests(unittest.TestCase):
                 child.terminate()
                 child.join(5)
         reopened = ReviewStore(self.path)
-        pending = reopened.pending("A")
+        pending, = reopened.pending_page()
         self.assertEqual(pending["candidate"], self.annual)
         self.assertEqual(pending["target"], self.target)
         self.assertEqual(pending["revision"], 1)
@@ -177,6 +180,42 @@ class ReviewStoreTests(unittest.TestCase):
         self.assertEqual(ReviewStore(self.path).decide(pending, "accept"), "duplicate")
         self.assertIsNone(reopened.pending("A"))
         self.assertEqual(reopened.result("A")["published"], self.annual)
+
+    def test_discover_latest_pending_revisions_across_pages(self):
+        for task_id in ("C", "D", "E", "B", "F"):
+            self.store.start(task_id, self.target)
+        self.store.submit("A", 0, self.quarter)
+        first = self.store.submit("A", 1, self.annual)
+        for task_id, decision in [("B", "accept"), ("D", "revise")]:
+            self.store.submit(task_id, 0, self.quarter)
+            self.store.decide(self.store.submit(task_id, 1, self.annual), decision)
+        last = self.store.submit("F", 0, self.annual)
+        middle = self.store.submit("E", 0, self.quarter)
+
+        fresh = ReviewStore(self.path)
+        page = fresh.pending_page(limit=2)
+        self.assertEqual(page, [first, middle])
+        fresh.decide(middle, "revise")
+        # Work appearing before the cursor belongs to the next scan.
+        new = fresh.submit("C", 0, self.annual)
+        self.assertEqual(fresh.pending_page(after=page[-1]["task_id"], limit=2), [last])
+        self.assertEqual(fresh.pending_page(after="F", limit=2), [])
+        self.assertEqual(fresh.pending_page(), [first, new, last])
+
+    def test_pending_page_rejects_unbounded_limits_and_invalid_cursors(self):
+        for limit in (-1, 0, True, 1.5, 2**63):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                self.store.pending_page(limit=limit)
+        for cursor in ("", 1):
+            with self.subTest(cursor=cursor), self.assertRaises(ValueError):
+                self.store.pending_page(after=cursor)
+
+    def test_dispatchers_can_discover_same_ticket_and_decide_it_once(self):
+        self.store.submit("A", 0, self.annual)
+        ops = [("discover_and_accept", None)] * 2
+        self.assertEqual(self.race(ops), ["duplicate", "published"])
+        self.assertEqual(self.store.result("A")["published"], self.annual)
+        self.assertEqual(self.store.pending_page(), [])
 
 
 if __name__ == "__main__":
