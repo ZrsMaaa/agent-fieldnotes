@@ -37,6 +37,7 @@ jobs:
       - run: python -m unittest discover -v
       - run: python schedule_replay.py
       - run: python model_handoff.py
+      - run: python worker_recovery.py
   ag2:
     runs-on: ubuntu-latest
     steps:
