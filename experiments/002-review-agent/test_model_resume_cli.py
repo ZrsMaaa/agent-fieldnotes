@@ -2,10 +2,11 @@
 
 import asyncio
 from argparse import Namespace
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -68,6 +69,52 @@ class ModelResumeCliTests(unittest.TestCase):
         self.assertEqual(self.gateway.call_args.args[1], "reviewer")
         self.assertIsNone(store.result(self.task)["published"])
         self.assertIn("target.period", store.revision_request(self.task)["feedback"])
+
+    def test_pending_answer_is_reviewed_against_original_evidence_after_restart(self):
+        original = fixture("apple.json")
+        changed = fixture("apple.json")
+        next(cell for cell in changed["cells"] if cell["id"] == "net-sales-3")["amount"] = "400000"
+        candidate = {**fixture("correct-year.json"), "amount": "400.000"}
+        self.gateway.side_effect = [self.approval, self.approval, self.reply(candidate),
+                                    ConnectionError("review interrupted"), self.approval]
+        with self.assertRaises(ConnectionError):
+            self.invoke()
+        with patch("model_handoff.fixture", return_value=changed), self.assertRaises(SystemExit):
+            self.invoke(resume=True)
+        self.assertEqual(self.gateway.call_args.args[2]["table"], original)
+        self.assertIsNone(ReviewStore(self.database).result(self.task)["published"])
+
+    def test_old_database_recovers_evidence_from_recorded_researcher_request(self):
+        self.gateway.side_effect = [self.approval, self.approval, self.reply(fixture("correct-year.json")),
+                                    ConnectionError("review interrupted"), self.approval]
+        with self.assertRaises(ConnectionError):
+            self.invoke()
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DROP TABLE IF EXISTS model_task_evidence")
+        with patch("model_handoff.fixture", side_effect=FileNotFoundError("fixture moved")):
+            result = self.invoke(resume=True)
+        self.assertEqual(result["published"], fixture("correct-year.json"))
+
+    def test_resume_before_research_uses_evidence_saved_at_start(self):
+        original = fixture("apple.json")
+        self.gateway.side_effect = [ConnectionError("first review interrupted"), self.approval]
+        with self.assertRaises(ConnectionError):
+            self.invoke()
+        with patch("model_handoff.fixture", side_effect=FileNotFoundError("fixture moved")), self.assertRaises(SystemExit):
+            self.invoke(resume=True)
+        self.assertEqual(self.gateway.call_args.args[2]["table"], original)
+        self.assertIn("target.period", ReviewStore(self.database).revision_request(self.task)["feedback"])
+
+    def test_old_pending_review_without_any_saved_evidence_stops_before_gateway(self):
+        self.gateway.side_effect = ConnectionError("first review interrupted")
+        with self.assertRaises(ConnectionError):
+            self.invoke()
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DROP TABLE model_task_evidence")
+        with self.assertRaisesRegex(ValueError, "no original evidence"):
+            self.invoke(resume=True)
+        self.assertEqual(self.gateway.call_count, 1)
+        self.assertIsNone(ReviewStore(self.database).result(self.task)["published"])
 
     def test_offline_cli_replays_the_published_observation(self):
         record = Path(__file__).with_name("model-handoff.json")

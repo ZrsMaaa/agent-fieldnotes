@@ -1,6 +1,7 @@
 """Recover a researcher across a crash on either side of saving the model answer."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 from multiprocessing import get_context
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -110,6 +112,27 @@ class ModelCallRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.service_requests()), 1)
         self.check_publication(ticket, execution=1)
 
+    def test_answer_is_recoverable_while_the_transport_pool_is_full(self):
+        async def run():
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            release = Event()
+            transport = loop.run_in_executor(None, release.wait, 15)
+            try:
+                with patch.object(self.store, "submit", side_effect=RuntimeError("interrupted submit")):
+                    with self.assertRaisesRegex(RuntimeError, "interrupted submit"):
+                        await revise_returned(self.store, "apple", 1, TABLE, recorded_model(self.service_path),
+                                              model=MODEL, ttl_seconds=1, timeout_seconds=5)
+            finally:
+                release.set()
+                await transport
+
+        with patch("time.time_ns", return_value=0):
+            asyncio.run(run())
+        ticket = self.takeover(1)
+        self.assertEqual(len(self.service_requests()), 1)
+        self.check_publication(ticket, execution=1)
+
     def test_delayed_durable_claim_skips_provider_after_lease_expiry(self):
         with patch("time.time_ns", return_value=0) as clock:
             claim = self.store.claim_revision
@@ -125,3 +148,23 @@ class ModelCallRecoveryTests(unittest.TestCase):
         self.assertIsNone(ticket)
         self.assertEqual(self.service_requests(), [])
         self.assertEqual(self.store.result("apple")["status"], "revise")
+
+    def test_queued_answer_is_saved_after_worker_timeout_without_submitting(self):
+        release = Event()
+        with ThreadPoolExecutor(max_workers=1) as store_pool, patch("revision_worker._store_threads", store_pool):
+            async def answer(role, payload):
+                store_pool.submit(release.wait, 15)
+                return await recorded_model(self.service_path)(role, payload)
+
+            try:
+                with patch("time.time_ns", return_value=0), self.assertRaises(TimeoutError):
+                    asyncio.run(revise_returned(self.store, "apple", 1, TABLE, answer,
+                                                model=MODEL, ttl_seconds=5, timeout_seconds=1))
+            finally:
+                release.set()
+
+        self.assertEqual(len(self.service_requests()), 1)
+        self.assertEqual(self.store.result("apple")["status"], "revise")
+        ticket = self.takeover(1)
+        self.assertEqual(len(self.service_requests()), 1)
+        self.check_publication(ticket, execution=1)

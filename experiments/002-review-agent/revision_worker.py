@@ -7,7 +7,7 @@ import time
 
 
 # A model using asyncio.to_thread can occupy every default executor worker.
-# Keep short claim transactions schedulable while those network calls are pending.
+# Keep short store transactions schedulable while those network calls are pending.
 _store_threads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="revision-store")
 _finishing_calls = set()
 
@@ -16,13 +16,23 @@ def _store_call(method, *args, **kwargs):
     return asyncio.get_running_loop().run_in_executor(_store_threads, partial(method, *args, **kwargs))
 
 
+async def finish_store_write(method, *args):
+    """Keep a dispatched write queued even if its caller stops waiting."""
+    write = _store_call(method, *args)
+    try:
+        return await asyncio.shield(write)
+    except asyncio.CancelledError:
+        write.add_done_callback(_finished_after_cancel)
+        raise
+
+
 def _finished_after_cancel(call):
     _finishing_calls.discard(call)
     if not call.cancelled():
         error = call.exception()
         if error is not None:
             call.get_loop().call_exception_handler({
-                "message": "Revision generation failed after the worker stopped waiting",
+                "message": "Revision operation failed after the worker stopped waiting",
                 "exception": error,
                 "task": call,
             })

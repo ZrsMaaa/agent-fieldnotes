@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from model_call_journal import ModelCallJournal, UncertainModelCall
 from review_store import ReviewStore
-from revision_worker import run_revision
+from revision_worker import finish_store_write, run_revision
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
@@ -85,7 +85,7 @@ async def revise_returned(store, task_id, expected_revision, table, call, *, mod
         if job["attempt"] is None:
             return job["answer"]
         answer = await call("researcher", job["payload"])
-        await asyncio.to_thread(journal.complete, task_id, expected_revision, job["attempt"], answer)
+        await finish_store_write(journal.complete, task_id, expected_revision, job["attempt"], answer)
         return answer
 
     return await run_revision(store, task_id, expected_revision, generate, prepare=prepare if journal else None,
@@ -121,6 +121,7 @@ async def trial(db, call, *, model=None, provider=GATEWAY):
     target, table = fixture("annual-question.json"), fixture("apple.json")
     task = "apple-annual-sales"
     db.start(task, target)
+    ModelCallJournal(db.path).save_evidence(task, table)
     decisions = []
 
     def apply(reviewed):
@@ -186,16 +187,15 @@ async def run(args):
     if args.resume:
         store = ReviewStore(args.database)
         task = "apple-annual-sales"
-        table = fixture("apple.json")
         returned = store.revision_request(task)
-        if returned is not None:
-            ticket = await revise_returned(store, task, returned["ticket"]["revision"], table, call,
-                                           model=args.model, retry_attempt=args.retry_attempt)
-            if ticket is None:
-                raise RuntimeError("A worker still owns this revision, or another worker has already advanced it")
-        else:
-            ticket = store.pending(task)
+        ticket = returned["ticket"] if returned is not None else store.pending(task)
         if ticket is not None:
+            table = ModelCallJournal(store.path).original_evidence(task)
+            if returned is not None:
+                ticket = await revise_returned(store, task, ticket["revision"], table, call,
+                                               model=args.model, retry_attempt=args.retry_attempt)
+                if ticket is None:
+                    raise RuntimeError("A worker still owns this revision, or another worker has already advanced it")
             apply_review(store, table, await review_ticket(ticket, table, call))
         result = store.result(task)
         print(json.dumps(result, indent=2, ensure_ascii=False))
