@@ -111,6 +111,72 @@ class ModelHandoffTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("ag2"), "requires the AG2 experiment dependencies")
 class AG2HandoffTests(unittest.TestCase):
+    def test_recover_returned_draft_after_unresolved_citation(self):
+        from ag2 import Agent
+        from reliable_handoff import (
+            RuleConfig, apply_verdict, ask, load, repair_next_with_evidence, research, reviewer_for,
+        )
+
+        annual = load("annual-question.json")
+        apple, amazon = load("correct-year.json"), load("model-answers.json")[0]
+        quarter = load("quarter-answer.json")
+        missing = quarter.copy()
+        del missing["citation"]
+        unknown = {**quarter, "citation": {**quarter["citation"], "cell_id": "absent"}}
+        cases = (
+            (annual, "apple.json", amazon, "source_not_found", apple),
+            ({**annual, "issuer": "AMZN"}, "new-issuer/evidence.json", apple, "source_not_found", amazon),
+            (annual, "apple.json", missing, "missing_citation", apple),
+            (annual, "apple.json", unknown, "cell_not_found", apple),
+        )
+        for target, table, original, reason, expected in cases:
+            with self.subTest(issuer=target["issuer"], reason=reason), TemporaryDirectory() as directory:
+                db = ReviewStore(Path(directory) / "reviews.sqlite")
+                evidence = load(table)
+                reviewer = reviewer_for(evidence)
+                db.start("report", target)
+                first = db.submit("report", 0, original)
+                rejected = apply_verdict(db, asyncio.run(ask(reviewer, first)))
+                self.assertEqual((rejected["status"], rejected["effect"]), ("insufficient_evidence", "revise"))
+
+                reopened = ReviewStore(db.path)
+                self.assertEqual(reopened.revision_request("report")["feedback"], [reason])
+                researcher = Agent("researcher", config=RuleConfig(research))
+                ticket = asyncio.run(repair_next_with_evidence(reopened, researcher, evidence))
+                self.assertEqual(ticket["revision"], 2)
+                self.assertIsNone(db.result("report")["published"])
+                accepted = apply_verdict(db, asyncio.run(ask(reviewer, ticket)))
+                self.assertEqual((accepted["status"], accepted["effect"]), ("verified", "published"))
+                self.assertEqual(db.result("report")["published"], expected)
+
+    def test_recheck_prose_and_missing_feedback_after_restart(self):
+        from ag2 import Agent
+        from reliable_handoff import (
+            RuleConfig, apply_verdict, ask, load, repair_next_with_evidence, research, reviewer_for,
+        )
+
+        evidence, annual = load("apple.json"), load("annual-question.json")
+        reviewer = reviewer_for(evidence)
+        researcher = Agent("researcher", config=RuleConfig(research))
+        cases = (("A", load("model-answers.json")[0], None),
+                 ("B", load("quarter-answer.json"), "Please check the period again."))
+        with TemporaryDirectory() as directory:
+            db = ReviewStore(Path(directory) / "reviews.sqlite")
+            for task_id, draft, feedback in cases:
+                db.start(task_id, annual)
+                first = db.submit(task_id, 0, draft)
+                self.assertEqual(db.decide(first, "revise", feedback=feedback), "revise")
+
+            reopened = ReviewStore(db.path)
+            for task_id, _, feedback in cases:
+                self.assertEqual(reopened.revision_request(task_id)["feedback"], feedback)
+                ticket = asyncio.run(repair_next_with_evidence(reopened, researcher, evidence))
+                self.assertEqual((ticket["task_id"], ticket["revision"]), (task_id, 2))
+                self.assertIsNone(db.result(task_id)["published"])
+                check = apply_verdict(db, asyncio.run(ask(reviewer, ticket)))
+                self.assertEqual((check["status"], check["effect"]), ("verified", "published"))
+                self.assertEqual(db.result(task_id)["published"], load("correct-year.json"))
+
     def test_unrestricted_apple_worker_takes_amazons_lease_before_generation_fails(self):
         from ag2 import Agent
         from reliable_handoff import (
@@ -146,14 +212,15 @@ class AG2HandoffTests(unittest.TestCase):
         quarter = next(cell for cell in evidence["cells"] if cell["id"] == "net-sales-1")
         evidence["cells"].append({**quarter, "id": "alternate-quarter"})
         target = load("annual-question.json")
+        uncited = {**load("correct-year.json"), "citation": None}
         reviewer = reviewer_for(evidence)
         researcher = Agent("apple_researcher", config=RuleConfig(research))
 
         with TemporaryDirectory() as directory:
             store = ReviewStore(Path(directory) / "reviews.sqlite")
             for task, requested, draft in (
-                ("A-missing-year", {**target, "fiscal_year": 2022}, load("correct-year.json")),
-                ("B-ambiguous-quarter", {**target, "period": "Q4"}, load("correct-year.json")),
+                ("A-missing-year", {**target, "fiscal_year": 2022}, uncited),
+                ("B-ambiguous-quarter", {**target, "period": "Q4"}, uncited),
                 ("C-unique-year", target, {**load("quarter-answer.json"), "issuer": "AMZN"}),
             ):
                 store.start(task, requested)
@@ -166,6 +233,8 @@ class AG2HandoffTests(unittest.TestCase):
             self.assertEqual(corrected["candidate"], load("correct-year.json"))
             self.assertIsNone(asyncio.run(repair_next_with_evidence(store, researcher, evidence)))
             for task in ("A-missing-year", "B-ambiguous-quarter"):
+                self.assertEqual(store.revision_request(task)["feedback"], ["missing_citation"])
+                self.assertIsNone(store.result(task)["published"])
                 self.assertIsNotNone(store.claim_revision(task, 1))
 
     def test_delayed_agent_response_survives_its_initial_lease(self):

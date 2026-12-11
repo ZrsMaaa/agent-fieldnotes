@@ -27,18 +27,25 @@ def load(name):
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
+def feedback_for(verdict):
+    if verdict["status"] == "insufficient_evidence":
+        return [verdict["reason"]]
+    return verdict["mismatches"]
+
+
 def research(job):
     claim = job["draft"]
     if "feedback" not in job:
         return claim
 
-    # Correct only the dimensions the reviewer actually reported. The other
-    # dimensions remain those of the draft when searching for a replacement cell.
-    criteria = {field: claim[field] for field in DIMENSIONS}
-    for mismatch in job["feedback"]:
-        prefix, _, field = mismatch.partition(".")
-        if prefix == "target" and field in criteria:
-            criteria[field] = job["target"][field]
+    feedback = job["feedback"]
+    if not isinstance(feedback, list):
+        # Model reviewers leave prose; older databases can lack feedback.
+        feedback = feedback_for(verify(job["evidence"], claim, job["target"]))
+    rebuild = any(reason in feedback for reason in ("missing_citation", "source_not_found", "cell_not_found"))
+    # An unresolved citation anchors none of the draft's dimensions.
+    criteria = {field: job["target"][field] if rebuild or f"target.{field}" in feedback else claim[field]
+                for field in DIMENSIONS}
     cells = [cell for cell in job["evidence"]["cells"]
              if all(cell[field] == value for field, value in criteria.items())]
     if len(cells) != 1:
@@ -72,7 +79,7 @@ def apply_verdict(store, response):
     decision = "accept" if verdict["status"] == "verified" else "revise"
     feedback = None
     if decision == "revise":
-        feedback = verdict["mismatches"] or [verdict["reason"]]
+        feedback = feedback_for(verdict)
     effect = store.decide(ticket, decision, feedback=feedback)
     return {"revision": ticket["revision"], "digest": ticket["digest"], "decision": decision,
             "status": verdict["status"], "mismatches": verdict["mismatches"], "effect": effect}

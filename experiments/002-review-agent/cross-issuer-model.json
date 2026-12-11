@@ -1,0 +1,163 @@
+{
+  "protocol": "cross-issuer annual/annual public fixture pair",
+  "base_commit": "f15656997c1a3c9514c0e4982641cec1897850e1",
+  "created_at": "2026-12-11T04:51:16.088017+00:00",
+  "cases": [
+    {
+      "target_issuer": "AAPL",
+      "before_verdict": {
+        "status": "insufficient_evidence",
+        "mismatches": [],
+        "evidence": null,
+        "reason": "source_not_found"
+      },
+      "before_state": {
+        "task_id": "target-AAPL",
+        "revision": 1,
+        "status": "revise",
+        "published": null
+      },
+      "request": {
+        "model": "gpt-6.1-sol-fast",
+        "temperature": 0,
+        "messages": [
+          {
+            "role": "system",
+            "content": "Revise the previous financial claim using the review feedback, original target and table.\nReturn only one JSON object in the same schema as the previous claim, with a decimal string for amount.\nUse the exact source_url and cell_id for your chosen cell."
+          },
+          {
+            "role": "user",
+            "content": "{\"feedback\":[\"source_not_found\"],\"previous\":{\"amount\":\"637.959\",\"citation\":{\"cell_id\":\"ops-r8-c14\",\"source_url\":\"https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx\"},\"fiscal_year\":2024,\"issuer\":\"AMZN\",\"metric\":\"revenue\",\"period\":\"FY\",\"unit\":\"USD billion\"},\"table\":{\"cells\":[{\"amount\":\"94930\",\"column_label\":\"Three Months Ended September 28, 2024\",\"fiscal_year\":2024,\"id\":\"net-sales-1\",\"issuer\":\"AAPL\",\"metric\":\"revenue\",\"period\":\"Q4\",\"row_label\":\"Total net sales (1)\",\"unit\":\"USD million\"},{\"amount\":\"89498\",\"column_label\":\"Three Months Ended September 30, 2023\",\"fiscal_year\":2023,\"id\":\"net-sales-2\",\"issuer\":\"AAPL\",\"metric\":\"revenue\",\"period\":\"Q4\",\"row_label\":\"Total net sales (1)\",\"unit\":\"USD million\"},{\"amount\":\"391035\",\"column_label\":\"Twelve Months Ended September 28, 2024\",\"fiscal_year\":2024,\"id\":\"net-sales-3\",\"issuer\":\"AAPL\",\"metric\":\"revenue\",\"period\":\"FY\",\"row_label\":\"Total net sales (1)\",\"unit\":\"USD million\"},{\"amount\":\"383285\",\"column_label\":\"Twelve Months Ended September 30, 2023\",\"fiscal_year\":2023,\"id\":\"net-sales-4\",\"issuer\":\"AAPL\",\"metric\":\"revenue\",\"period\":\"FY\",\"row_label\":\"Total net sales (1)\",\"unit\":\"USD million\"}],\"source_locator\":\"Page 1, Condensed Consolidated Statements of Operations\",\"source_sha256\":\"af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c\",\"source_url\":\"https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1\"},\"target\":{\"fiscal_year\":2024,\"issuer\":\"AAPL\",\"metric\":\"revenue\",\"period\":\"FY\"}}"
+          }
+        ]
+      },
+      "response": {
+        "model": "gpt-6.1-sol-fast",
+        "answer": {
+          "amount": "391035",
+          "citation": {
+            "cell_id": "net-sales-3",
+            "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1"
+          },
+          "fiscal_year": 2024,
+          "issuer": "AAPL",
+          "metric": "revenue",
+          "period": "FY",
+          "unit": "USD million"
+        }
+      },
+      "after_verdict": {
+        "status": "verified",
+        "mismatches": [],
+        "evidence": {
+          "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1",
+          "id": "net-sales-3",
+          "issuer": "AAPL",
+          "metric": "revenue",
+          "fiscal_year": 2024,
+          "period": "FY",
+          "amount": "391035",
+          "unit": "USD million",
+          "row_label": "Total net sales (1)",
+          "column_label": "Twelve Months Ended September 28, 2024"
+        }
+      },
+      "review_outcome": "published",
+      "after_state": {
+        "task_id": "target-AAPL",
+        "revision": 2,
+        "status": "published",
+        "published": {
+          "amount": "391035",
+          "citation": {
+            "cell_id": "net-sales-3",
+            "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1"
+          },
+          "fiscal_year": 2024,
+          "issuer": "AAPL",
+          "metric": "revenue",
+          "period": "FY",
+          "unit": "USD million"
+        }
+      }
+    },
+    {
+      "target_issuer": "AMZN",
+      "before_verdict": {
+        "status": "insufficient_evidence",
+        "mismatches": [],
+        "evidence": null,
+        "reason": "source_not_found"
+      },
+      "before_state": {
+        "task_id": "target-AMZN",
+        "revision": 1,
+        "status": "revise",
+        "published": null
+      },
+      "request": {
+        "model": "gpt-6.1-sol-fast",
+        "temperature": 0,
+        "messages": [
+          {
+            "role": "system",
+            "content": "Revise the previous financial claim using the review feedback, original target and table.\nReturn only one JSON object in the same schema as the previous claim, with a decimal string for amount.\nUse the exact source_url and cell_id for your chosen cell."
+          },
+          {
+            "role": "user",
+            "content": "{\"feedback\":[\"source_not_found\"],\"previous\":{\"amount\":\"391.035\",\"citation\":{\"cell_id\":\"net-sales-3\",\"source_url\":\"https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1\"},\"fiscal_year\":2024,\"issuer\":\"AAPL\",\"metric\":\"revenue\",\"period\":\"FY\",\"unit\":\"USD billion\"},\"table\":{\"cells\":[{\"amount\":\"169961\",\"column_label\":\"Three Months Ended December 31, 2023\",\"fiscal_year\":2023,\"id\":\"ops-r8-c2\",\"issuer\":\"AMZN\",\"metric\":\"revenue\",\"period\":\"Q4\",\"row_label\":\"Total net sales\",\"unit\":\"USD million\"},{\"amount\":\"187792\",\"column_label\":\"Three Months Ended December 31, 2024\",\"fiscal_year\":2024,\"id\":\"ops-r8-c6\",\"issuer\":\"AMZN\",\"metric\":\"revenue\",\"period\":\"Q4\",\"row_label\":\"Total net sales\",\"unit\":\"USD million\"},{\"amount\":\"574785\",\"column_label\":\"Twelve Months Ended December 31, 2023\",\"fiscal_year\":2023,\"id\":\"ops-r8-c10\",\"issuer\":\"AMZN\",\"metric\":\"revenue\",\"period\":\"FY\",\"row_label\":\"Total net sales\",\"unit\":\"USD million\"},{\"amount\":\"637959\",\"column_label\":\"Twelve Months Ended December 31, 2024\",\"fiscal_year\":2024,\"id\":\"ops-r8-c14\",\"issuer\":\"AMZN\",\"metric\":\"revenue\",\"period\":\"FY\",\"row_label\":\"Total net sales\",\"unit\":\"USD million\"}],\"cells_sha256\":\"21ee9bcb54d567b4488eee5a26ad6a687613dac30fca7892dc27a9248f46bd6e\",\"source_locator\":\"Consolidated Statements of Operations\",\"source_sha256\":\"79d79d837b047a802793d04fdd00596feec5646691da727b4979e722cc2fce01\",\"source_url\":\"https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx\"},\"target\":{\"fiscal_year\":2024,\"issuer\":\"AMZN\",\"metric\":\"revenue\",\"period\":\"FY\"}}"
+          }
+        ]
+      },
+      "response": {
+        "model": "gpt-6.1-sol-fast",
+        "answer": {
+          "amount": "637959",
+          "citation": {
+            "cell_id": "ops-r8-c14",
+            "source_url": "https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx"
+          },
+          "fiscal_year": 2024,
+          "issuer": "AMZN",
+          "metric": "revenue",
+          "period": "FY",
+          "unit": "USD million"
+        }
+      },
+      "after_verdict": {
+        "status": "verified",
+        "mismatches": [],
+        "evidence": {
+          "source_url": "https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx",
+          "id": "ops-r8-c14",
+          "issuer": "AMZN",
+          "metric": "revenue",
+          "fiscal_year": 2024,
+          "period": "FY",
+          "amount": "637959",
+          "unit": "USD million",
+          "row_label": "Total net sales",
+          "column_label": "Twelve Months Ended December 31, 2024"
+        }
+      },
+      "review_outcome": "published",
+      "after_state": {
+        "task_id": "target-AMZN",
+        "revision": 2,
+        "status": "published",
+        "published": {
+          "amount": "637959",
+          "citation": {
+            "cell_id": "ops-r8-c14",
+            "source_url": "https://ir.aboutamazon.com/news-release/news-release-details/2025/Amazon-com-Announces-Fourth-Quarter-Results/default.aspx"
+          },
+          "fiscal_year": 2024,
+          "issuer": "AMZN",
+          "metric": "revenue",
+          "period": "FY",
+          "unit": "USD million"
+        }
+      }
+    }
+  ]
+}
