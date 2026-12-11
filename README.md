@@ -16,6 +16,8 @@
 
 审核提交后、框架保存节点结果前，进程可能突然退出。我们在真实 LangGraph 工作流中测试了两个中断位置：普通归档恢复后分别留下 0 份和 2 份报告。重投原批准、按任务和版本去重后，两处中断都能恢复出 1 份正确的报告。[LangGraph 恢复实验](experiments/002-review-agent/reliable-handoff.md#框架检查点重放与外部副作用)
 
+当模型已经回答、取数员却在提交新稿前退出，接班者能否取回原答案？在一次苹果财报实测中，第一次取数调用了模型一次，接班者复用已保存的答复，调用零次。若只剩发送意图而没有答复，程序会报告结果未知，供调用方决定是否重发。[取数进程中断实验](experiments/002-review-agent/reliable-handoff.md#服务端已经执行取数进程却没存下答复)
+
 复核员只需要审核草稿时，能否隐藏取数工具的原始输出，还能在重启后继续审批？在 OpenAI Agents SDK 0.27.0 的五组离线对照中，只过滤发给复核员的模型输入，可以保留恢复所需的历史，并在批准后发布一次。[五组实验与复跑命令](experiments/002-review-agent/README.md#can-the-reviewer-resume-after-approval-in-the-openai-agents-sdk)
 
 同一个 Agent 同时派出两次财报查询时，原调用能否收到对应的金额和来源单元格？这个 smolagents 示例给每次委派创建独立取数员，并在父模型下一步收到的报告中核对两个财年。[并行查询苹果两个财年的复跑示例](experiments/009-managed-agent-concurrency/)
