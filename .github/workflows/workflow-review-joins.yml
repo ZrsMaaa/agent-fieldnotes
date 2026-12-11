@@ -1,0 +1,35 @@
+name: LlamaIndex review joins
+on:
+  push:
+    paths:
+      - "experiments/010-correlated-reviews/**"
+      - "experiments/006-claim-check/**"
+      - "claimcheck/**"
+      - ".github/workflows/workflow-review-joins.yml"
+  pull_request:
+    paths:
+      - "experiments/010-correlated-reviews/**"
+      - "experiments/006-claim-check/**"
+      - "claimcheck/**"
+      - ".github/workflows/workflow-review-joins.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review-joins:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: experiments/010-correlated-reviews
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -v
+      - run: python review_join.py --matrix
