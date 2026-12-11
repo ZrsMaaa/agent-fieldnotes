@@ -1,0 +1,50 @@
+name: Multi-agent review handoff
+on:
+  push:
+    paths:
+      - "experiments/002-review-agent/**"
+      - "experiments/006-claim-check/**"
+      - "claimcheck/**"
+      - ".github/workflows/review-handoff.yml"
+  pull_request:
+    paths:
+      - "experiments/002-review-agent/**"
+      - "experiments/006-claim-check/**"
+      - "claimcheck/**"
+      - ".github/workflows/review-handoff.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: experiments/002-review-agent
+
+jobs:
+  replay:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - run: python -m unittest -v test_review_store
+      - run: python schedule_replay.py
+      - run: python model_handoff.py
+  ag2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements.txt
+      - run: python reliable_handoff.py
