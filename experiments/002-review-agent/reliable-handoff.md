@@ -49,6 +49,31 @@ python -m unittest -v test_checkpoint_handoff
 
 本实验使用 LangGraph 1.2.14 和 SQLite 检查点包 3.2.0，覆盖一个审核库对应一个支持幂等写入的归档库。同步检查点保证进入下一步前持久化图状态；邮件、支付及其他远程服务能否安全重试，还取决于接收端如何处理同一业务请求。这是上游文档明确描述的恢复行为。[实验脚本](checkpoint_recovery.py) · [LangGraph 重试与幂等](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#retry-boundaries-and-idempotency) · [检查点持久化模式](https://docs.langchain.com/oss/python/langgraph/checkpointers#durability-modes)
 
+### 两份审批逆序到达
+
+两份草稿回答同一个问题：苹果 FY2024 全年净销售额是多少？`draft_a` 引用全年列，回答 391.035 十亿美元。`draft_b` 引用了第四季度的 94.930 十亿美元，也把它标成全年。两个 LangGraph 节点同时暂停审批，各自获得一个 interrupt ID。ClaimCheck 根据报表证据生成两条决定，实验让它们按与待审列表相反的顺序送达。
+
+第一进程将检查点和带地址的回复写入磁盘后退出。新进程读取 SQLite 并处理回复。表中“通过”和“退回”都是图中的审批记录。
+
+| 应用如何提交回复 | 全年稿 `draft_a` | 误用季度金额的稿 `draft_b` |
+| --- | --- | --- |
+| 把列表直接交给 `Command(resume=...)` | 保持待审 | 保持待审 |
+| 丢弃回复地址，按到达顺序重新配给待审 ID | 退回 | 通过 |
+| 保留回复原有的 interrupt ID 和草稿标识 | 通过 | 退回 |
+
+第二组构造的 ID 全部有效，LangGraph 能执行它收到的决定。错误发生在应用把决定配给另一份草稿时。`submit_decisions` 在恢复调用之前核对整批回复的 ID、草稿和决定。回执存在检查点中，相同回复可重投；已经记录的决定如果收到矛盾回复，调用会报错。路由器调用共用同一个检查点文件旁的 SQLite 锁库，两个进程同时递交回复时会依次核对最新状态。
+
+如果进程在两份审批请求全部写入前退出，用同一路径和 `thread_id` 重新调用 `start_reviews`。测试分别在写入零份和一份请求时终止子进程，两种情况下都能恢复出两份待审请求，先前已经写入的 ID 继续有效。`read_reviews` 可查看当前检查点。
+
+从 `experiments/002-review-agent` 目录运行。复跑使用本地财报夹具，不需要模型密钥。
+
+```console
+python -m pip install -r requirements-langgraph.txt
+python parallel_review_replay.py
+python parallel_review_replay.py --json
+python -m unittest -v test_parallel_reviews
+```
+
 ### 重启后发现待审草稿
 
 知道某个任务号时，用 `pending(task_id)` 取它的最新待审票。只剩下数据库文件时，调用 `pending_page()` 按任务号读取一批，每页默认最多 100 张。每项任务只会返回当前未决定的最新版本，历史稿即使没有回执也会被跳过。
