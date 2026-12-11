@@ -130,6 +130,33 @@ python -m unittest -v test_review_store.ReviewStoreTests.test_new_researcher_can
 python -m unittest -v test_slow_revision
 ```
 
+### 服务端已经执行，取数进程却没存下答复
+
+一份退稿可能停在同一版，却有两种完全不同的经历：取数员在发送前退出，或服务端已执行、回包途中取数员退出。我们用了独立的本地 HTTP 服务，每收到一次 POST 就在自己的 SQLite 库记录一次执行。旧版本在第二种情形下接班，会再发一次相同的 POST。租约令牌每次接班都会更换，把它作为请求标识仍会执行两次。[旧版模型入口](https://github.com/ZrsMaaa/agent-fieldnotes/blob/4b5390978d9547d85ebd87ce757e5bbe94db2680/experiments/002-review-agent/model_handoff.py)
+
+| 取数进程退出的位置 | 普通接班新增的取数请求 | 如何继续 |
+| --- | ---: | --- |
+| 调用意图已登记，尚无本地答复，包括服务端已执行但响应丢失 | 0 | 返回本次尝试编号。查到确切答复时可补录。若决定接受可能重复执行的成本，可按该编号重试。 |
+| 答复已保存，新稿尚未提交 | 0 | 从数据库取回同一次答复，提交新稿并交给复核员。 |
+| 新稿已提交，审核尚未保存 | 0 | 复核员读取待审稿，重新检查证据和期间。 |
+
+领取退稿和登记调用意图共用一个 SQLite 事务。登记项绑定任务、原稿版本、服务标识及完整请求，包括模型、参数、提示词与财报。答复保存在同一数据库中。接班者如果更换模型或财报，会收到请求不匹配错误。并发授权同一个不确定尝试时，至多一方获得新的发送资格。即使旧答复随后到达，也无法覆盖新尝试。复核员自己的调用仍可能重放。[调用日志](model_call_journal.py) · [并发测试](test_model_call_journal.py) · [进程中断测试](test_model_call_recovery.py)
+
+在本目录运行 `python -m unittest -v test_model_call_recovery test_model_resume_cli` 即可离线复验。要在实际网关运行苹果示例，以下第一条会发起模型调用，完成后写入新的 JSON 记录。审核库已有退稿或待审稿时，进程中断后可用第二条恢复。若原取数员仍持有有效租约，等它到期再试。
+
+```shell
+python model_handoff.py --live --record apple-run.json --database apple-run.sqlite
+python model_handoff.py --live --resume --database apple-run.sqlite
+```
+
+当程序报告 `UncertainModelCall` 时，默认保留现场。若服务商提供查询且已核实同一次请求的原始答复，调用 `ModelCallJournal(path).complete(task_id, revision, attempt, answer)` 补录后即可恢复。若选择重新发送，在恢复命令末尾加 `--retry-attempt <本次尝试编号>`。示例只为取数调用登记意图。直接使用 Python 接口时，传入 `model` 启用该行为，自定义服务另传 `provider` 区分端点或配置。使用普通回调且省略模型标识时，仍采用已有的接班重试行为。[模型入口](model_handoff.py)
+
+LangGraph 1.2.14 的对照也体现了这条边界。在同一线程恢复时，已写入检查点的任务返回值可以重用；任务在保存返回值之前失败时，同一任务 ID 会再次调度执行。服务端能否识别重复请求取决于具体接口的契约。上述实验统计客户端 POST 和本地服务执行次数，线上计费需服务商记录确认。[LangGraph 保存结果的恢复路径](https://github.com/langchain-ai/langgraph/blob/70dd64065bffaa3b6ab61a33f1f020fb54db8efa/libs/langgraph/langgraph/pregel/_runner.py#L746-L763)
+
+同一退稿的所有模型取数员都需要走带模型标识的恢复入口。旧版取数员和通用 AG2 规则队列只认识租约，租约到期后仍可能独立生成。运行这组实验时应让它们使用各自的审核库。
+
+一次在线抽查使用相同的苹果财报。取数员调用 `gpt-6.1-sol-fast` 得到 391.035 十亿美元并保存答复，在提交新稿前立即退出。此时审核库仍显示第 1 版待返工。租约到期后，接班者从日志取回同一答复，新增模型调用为 0。ClaimCheck 核对原表全年列 `net-sales-3` 后，审核库发布第 2 版。[公开请求、答复和恢复记录](saved-model-answer.json)
+
 ## 24 个情形的分母
 
 A 问苹果全年，B 问第四季度。A 先后提交两稿，B 提交一稿。每条审核意见都由 ClaimCheck 对它实际审阅的草稿和原目标计算。三稿提交后送达四条回执：A 第一版、A 第二版及 B 第一版的两次相同回执。共有 12 个可区分的排列；交换 A 的两版哪份正确，得到 24 个情形。每个情形既核对最终原表单元格，也核对发布成功的次数。[原始目标与数据](../006-claim-check/) · [枚举代码](schedule_replay.py)
