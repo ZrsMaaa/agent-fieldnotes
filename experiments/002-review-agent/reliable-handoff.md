@@ -9,7 +9,7 @@
 ```shell
 python schedule_replay.py
 python model_handoff.py
-python -m unittest -v test_review_store
+python -m unittest discover -v
 ```
 
 第一条输出 24 个情形。只按任务接收首条审核回执的对照策略在 6 个情形中错发，在另 6 个情形中漏发；新实现 24 个情形都留下了预期的答案。加 `--json` 可以查看每一步的送达顺序、采用的回执和被发布的原表单元格。[调度回放](schedule_replay.py)
@@ -24,6 +24,7 @@ python -m unittest -v test_review_store
 | 两个进程同时送达同一批准 | 两个进程共享同一文件，分别得到 `published` 和 `duplicate`。 |
 | 对旧稿的批准与新稿提交同时发生 | 旧稿先发布则新提交被拒；新稿先提交则旧批准过期。两种顺序及进程竞争均有测试。 |
 | 草稿已经写入，发送复核前进程退出 | 子进程直接退出，新进程打开同一个数据库，调用 `pending_page()` 发现并重投待审票。 |
+| 复核员已经退稿，通知取数员前进程退出 | 新的取数进程只收到数据库路径，找回原目标、季度稿和退回理由，用保存的模型记录重放修订并提交全年稿。 |
 
 这里的“发布”是把审定稿写入同一个本地 SQLite 数据库。交接双方是受信任的应用组件，使用摘要核对任务与内容。电子邮件、交易、远程消息等外部副作用有各自的交付语义。[黑盒测试](test_review_store.py)
 
@@ -41,6 +42,31 @@ def recover(store, send_for_review):
 ```
 
 每页反映读取当时的已提交数据。扫描期间，若某个已越过的任务产生新版本，下轮从头扫描就能发现它。重启时同样从头开始。读取并不占用任务，两个派发进程可以拿到同一张票；重复投递的成本由调用方承担，`decide()` 会在事务中复核版本，同一批准只发布一次。
+
+### 审核员退出后接手返工
+
+过去，退稿决定写进了数据库，退回理由却只在审核员进程的内存里。审核员写完决定就退出时，接手的人只能看到 `revise`。现在审核员在同一事务里提交决定和意见。取数员重启后可以这样找回上一版并交新稿。
+
+```python
+# 审核员
+store.decide(ticket, "revise", feedback="引用的是第四季度，请改用全年列")
+
+# 取数员可以在另一个进程运行，revise 是应用自己的修订函数。
+for job in store.revision_page(limit=100):
+    draft = job["ticket"]
+    candidate = revise(draft["target"], draft["candidate"], job["feedback"])
+    store.submit(draft["task_id"], draft["revision"], candidate)
+```
+
+新稿提交后，任务从返工队列转入待审队列。意见可以是模型给出的文本，也可以是规则复核员返回的字段列表。两个复核员同时退回同一稿时，首个提交成功的意见会保留，另一份不同意见得到 `conflict`。旧库升级时会保留历史退稿，未记录过的理由返回 `None`。[存储与分页接口](review_store.py)
+
+已知任务号的取数员可以调用 `revision_request(task_id)`，直接读取自己的退稿。数据库里同时有其他任务等待返工时，各取数员仍能独立继续工作。
+
+单独运行下面的用例可以验证进程边界。审核进程写完退稿后立即退出，取数进程根据恢复出的输入匹配保存的模型调用。只有目标、原稿、意见和证据表都匹配时，回放才会交出下一版。[原始模型交互](model-handoff.json)
+
+```shell
+python -m unittest -v test_review_store.ReviewStoreTests.test_new_researcher_can_resume_after_reviewer_exits
+```
 
 ## 24 个情形的分母
 

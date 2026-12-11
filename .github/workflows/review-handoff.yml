@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
-      - run: python -m unittest -v test_review_store
+      - run: python -m unittest discover -v
       - run: python schedule_replay.py
       - run: python model_handoff.py
   ag2:
@@ -47,4 +47,5 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install -r requirements.txt
+      - run: python -m unittest -v test_model_handoff.AG2HandoffTests
       - run: python reliable_handoff.py
