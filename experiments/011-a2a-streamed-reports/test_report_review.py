@@ -3,7 +3,7 @@ from importlib.metadata import version
 
 from a2a.types import a2a_pb2 as pb
 
-from report_review import review_task, run_trial
+from report_review import Receipt, review_task, run_trial
 
 
 def expense_task(*rows, state=pb.TaskState.TASK_STATE_COMPLETED):
@@ -16,6 +16,65 @@ def expense_task(*rows, state=pb.TaskState.TASK_STATE_COMPLETED):
             )
         ],
     )
+
+
+def identified_task(*rows):
+    task = expense_task(*(str(cents) for _, cents in rows))
+    for part, (receipt_id, _) in zip(task.artifacts[0].parts, rows):
+        if receipt_id is not None:
+            part.metadata["receipt_id"] = receipt_id
+    return task
+
+
+class ReceiptReviewTests(unittest.TestCase):
+    def test_identified_expenses_cannot_be_approved_without_the_source_receipts(self):
+        task = identified_task(
+            ("rail-104", 1000), ("meal-17", 2000), ("parking-4", 500), ("parking-4", 500)
+        )
+        result = review_task(task, expected_task_id="task-42", limit_cents=5000)
+        self.assertEqual((result.total_cents, result.decision), (None, "unavailable"))
+
+    def test_independent_receipts_can_arrive_out_of_order_or_have_equal_amounts(self):
+        source = (Receipt("a", 20), Receipt("b", 20), Receipt("c", 0))
+        task = identified_task(("c", 0), ("b", 20), ("a", 20))
+        for limit, decision in [(39, "over_limit"), (40, "within_limit")]:
+            with self.subTest(limit=limit):
+                review = review_task(
+                    task, expected_task_id="task-42", limit_cents=limit, source_receipts=source
+                )
+                self.assertEqual((review.total_cents, review.decision, review.reason),
+                                 (40, decision, None))
+
+    def test_incomplete_duplicate_foreign_or_repriced_receipts_never_authorize(self):
+        source = (Receipt("a", 10), Receipt("b", 20), Receipt("c", 20))
+        for rows in [
+            (("a", 10), ("b", 20)),
+            (("a", 10), ("b", 20), ("c", 20), ("c", 20)),
+            (("a", 10), ("b", 20), ("b", 20)),
+            (("a", 10), ("b", 20), ("foreign", 20)),
+            (("a", 20), ("b", 10), ("c", 20)),
+            (("a", 10), ("b", 20), (None, 20)),
+            (("a", 10), ("b", 20), (123, 20)),
+        ]:
+            with self.subTest(rows=rows):
+                review = review_task(
+                    identified_task(*rows), expected_task_id="task-42",
+                    limit_cents=100, source_receipts=source,
+                )
+                self.assertEqual((review.total_cents, review.decision), (None, "unavailable"))
+                self.assertTrue(review.reason)
+
+    def test_source_must_unambiguously_identify_each_receipt_and_its_integer_cents(self):
+        for source in [
+            (), (Receipt("a", 10), Receipt("a", 10)),
+            (Receipt(" ", 10),), (Receipt("a", -1),), (Receipt("a", 10.0),),
+        ]:
+            with self.subTest(source=source):
+                review = review_task(
+                    identified_task(("a", 10)), expected_task_id="task-42",
+                    limit_cents=100, source_receipts=source,
+                )
+                self.assertEqual((review.total_cents, review.decision), (None, "unavailable"))
 
 
 class CompletedTaskReviewTests(unittest.TestCase):
@@ -98,6 +157,35 @@ class CompletedTaskReviewTests(unittest.TestCase):
 
 
 class SubscriptionReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_get_task_returns_the_ids_of_both_equal_valued_receipts(self):
+        result = await run_trial(2)
+        self.assertEqual(
+            result.get("stored_receipt_ids", []),
+            ["rail-104", "meal-17", "meal-19", "parking-4"],
+        )
+        self.assertEqual(result["totals_cents"]["verified"], 5500)
+
+    async def test_replacing_a_receipt_can_pass_a_count_check_but_never_the_audit(self):
+        rail, lunch, other_lunch, parking = (
+            Receipt("rail-104", 1000), Receipt("meal-17", 2000),
+            Receipt("meal-19", 2000), Receipt("parking-4", 500),
+        )
+        for sent, count_total, limit in [
+            ((rail, lunch, parking, parking), 4000, "5000"),
+            ((rail, lunch, lunch, parking), 5500, "5800"),
+            ((Receipt("rail-104", 500), lunch, other_lunch, Receipt("parking-4", 1000)),
+             5500, "5800"),
+        ]:
+            with self.subTest(sent=sent):
+                result = await run_trial(2, reported_receipts=sent)
+                self.assertEqual(result["stored_receipt_ids"], [row.receipt_id for row in sent])
+                self.assertEqual(result["totals_cents"]["count_only"], count_total)
+                self.assertEqual(result["reviews"][limit]["count_only"], "within_limit")
+                self.assertIsNone(result["totals_cents"]["verified"])
+                for decisions in result["reviews"].values():
+                    self.assertEqual(decisions["verified"], "unavailable")
+                self.assertTrue(result["verification_error"])
+
     async def test_final_decision_at_every_resubscription_boundary(self):
         rows = [1000, 2000, 2000, 500]
         for boundary in range(1, len(rows) + 1):
