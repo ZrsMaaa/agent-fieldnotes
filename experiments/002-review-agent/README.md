@@ -35,6 +35,28 @@ python handoff.py
 
 在正常对照中，取数员交出 FY2024 的数据，复核员一次通过，共两条消息。注入“第一次读相邻列”的故障后，取数员先交出了 FY2023 的 383,285 百万美元。复核员指出年度和金额不符，取数员按目标年度重选，第二次通过，共四条消息。最多允许两次提交，只有收到退回决定才会启动修订。这证明结构化退回和终止路径能运行；自然语言理解、未知错误发现和自主纠错能力仍需另外评估。[消息记录](handoff.json)
 
+## Can the reviewer resume after approval in the OpenAI Agents SDK?
+
+The reader looks up Apple's FY2024 net sales and hands the draft to a reviewer. Publication pauses for approval. In the JSON cases, the first Python process saves the checkpoint and exits normally. A fresh process reopens SQLite, rebuilds the agents, and attempts to restore the checkpoint. On approval, the publication tool checks the pending ticket and verifies the claim against local evidence before writing it to SQLite. The SDK uses local `ScriptedModel` responses. After installation, the replay runs offline without an API key or model charges.
+
+Run these commands from this directory in a separate Python environment.
+
+```console
+python -m pip install -r requirements-openai-agents.txt
+python sdk_handoff_replay.py
+python sdk_handoff_replay.py --json
+```
+
+| Case | Tool history policy | `read_report` items in reviewer requests, before / after approval | Final state |
+| --- | --- | --- | --- |
+| `filtered-json` | Read and hand off in one turn, remove tools at handoff | 0 / no second request | Restore raises `UserError`. Draft awaits review. |
+| `filtered-memory` | Same handoff filter, resume in memory | 0 / 0 | Published |
+| `unfiltered-json` | Read and hand off in one turn, retain history | 2 / 2 | Published |
+| `split-turn-json` | Read first, hand off on the next turn, remove tools at handoff | 0 / 0 | Published |
+| `request-only-json` | Read and hand off in one turn, filter the reviewer's model requests | 0 / 0 | Published |
+
+Two visible items are one tool call and its result. Every case executes the read once. Each successful case executes publication once. For `request-only-json`, `--json` shows the Apple cell (`net-sales-3`, USD 391,035 million) recovered from the checkpoint under `checkpoint_read_output`. The reviewer never receives that call or result in its model requests. Sensitive data in the saved checkpoint still needs separate handling. The same-turn restore failure is documented for `openai-agents==0.27.0`. [Upstream issue #6408](https://github.com/openai/openai-agents-python/issues/6408) · [Upstream handoff guidance](https://github.com/openai/openai-agents-python/blob/2a7678af466b8e67f84b108fa6637e4423795a97/docs/handoffs.md#L154-L160)
+
 ## 对照事实
 
 在 Apple 2024 Form 10-K 的 Consolidated Statements of Operations 表中，Total net sales 为 FY2024 的 391,035、FY2023 的 383,285，表头单位为百万美元。SEC Company Facts 中用相同申报编号 `0000320193-24-000123` 查 `RevenueFromContractWithCustomerExcludingAssessedTax` 的年度记录，也可核对原始美元值及期末日（2024-09-28 和 2023-09-30）。[Apple 10-K](https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm) · [SEC Company Facts](https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json) · [AG2 发布包](https://pypi.org/project/ag2/1.4.1/)

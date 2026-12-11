@@ -16,6 +16,8 @@
 
 审核提交后、框架保存节点结果前，进程可能突然退出。我们在真实 LangGraph 工作流中测试了两个中断位置：普通归档恢复后分别留下 0 份和 2 份报告。重投原批准、按任务和版本去重后，两处中断都能恢复出 1 份正确的报告。[LangGraph 恢复实验](experiments/002-review-agent/reliable-handoff.md#框架检查点重放与外部副作用)
 
+复核员只需要审核草稿时，能否隐藏取数工具的原始输出，还能在重启后继续审批？在 OpenAI Agents SDK 0.27.0 的五组离线对照中，只过滤发给复核员的模型输入，可以保留恢复所需的历史，并在批准后发布一次。[五组实验与复跑命令](experiments/002-review-agent/README.md#can-the-reviewer-resume-after-approval-in-the-openai-agents-sdk)
+
 研究按约一个月聚焦一个重大问题推进。当前集中在多 Agent 协同，后续依次安排机器学习、视觉模型；切换方向前，以能独立复现的问题和验收结果为准。
 
 ## 先跑一个项目 · ClaimCheck 财报引用复核器
