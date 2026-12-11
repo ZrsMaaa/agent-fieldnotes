@@ -1,0 +1,9 @@
+{
+  "name": "a2a-js-receipt-interop",
+  "private": true,
+  "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
+    "@bufbuild/protobuf": "2.17.0",
+    "@grpc/grpc-js": "1.14.7"
+  }
+}

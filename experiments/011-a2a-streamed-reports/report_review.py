@@ -180,8 +180,8 @@ class PauseAfterWrite(TaskObserverPlugin):
                 await self.resume.wait()
 
 
-async def _serve(
-    resources: AsyncExitStack, observer: PauseAfterWrite, receipts: tuple[Receipt, ...]
+async def serve_expenses(
+    resources: AsyncExitStack, receipts: tuple[Receipt, ...], *observers: TaskObserverPlugin
 ) -> str:
     server = grpc.aio.server()
     port = server.add_insecure_port("127.0.0.1:0")
@@ -213,7 +213,7 @@ async def _serve(
         agent_executor=ExpenseAgent(receipts),
         task_store=InMemoryTaskStore(),
         agent_card=card,
-        plugins=plugins.sequential(observer),
+        plugins=plugins.sequential(*observers),
     )
     resources.push_async_callback(handler.aclose)
     resources.push_async_callback(server.stop, 0)
@@ -232,7 +232,7 @@ async def run_trial(
 
     observer = PauseAfterWrite(after_part)
     async with AsyncExitStack() as resources:
-        address = await _serve(resources, observer, reported_receipts)
+        address = await serve_expenses(resources, reported_receipts, observer)
         sender_channel = await resources.enter_async_context(
             grpc.aio.insecure_channel(address)
         )

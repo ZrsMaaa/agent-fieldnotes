@@ -23,6 +23,21 @@
 
 在四个订阅时点，最终任务中的 5500 分都超过 5000 分限额，且都在 5800 分限额以内。本例还给每笔费用附上独立的 `receipt_id`。复核员将任务中的编号和金额与独立保存的原始清单逐一匹配。发送端用另一笔费用替换原明细时，即使条数仍然是四条，复核结果也会是 `unavailable`。没有原始清单时，旧的金额-only 报告继续按条数检查。每次复跑都启动本机服务并传输一份报告，复核逻辑按规则执行。
 
+## 跨语言费用复核
+
+取数员和客户端可以分别使用 A2A Python SDK 和 JavaScript SDK。两个方向都从任务的第一条事件开始读，逐笔核对凭证编号、整数分、追加标志和最后一段标志。流结束后，客户端用任务 ID 调用 `GetTask`。复核员用这次读取的报告与原始凭证清单核对。JavaScript 客户端通过 SDK 的 ProtoJSON 格式把读到的任务交给 Python 复核员。
+
+| 取数员发送的报告 | 收到的明细合计 | 50 元限额 | 58 元限额 |
+| --- | ---: | --- | --- |
+| 四张原始凭证 | 55 元 | 超额 | 限额内 |
+| 同样四张，换序发送 | 55 元 | 超额 | 限额内 |
+| 少一张 20 元餐票 | 35 元 | 无法核实 | 无法核实 |
+| 第二张餐票换成重复的 5 元停车票 | 40 元 | 无法核实 | 无法核实 |
+| 两行都用第一张 20 元餐票的编号 | 55 元 | 无法核实 | 无法核实 |
+| 火车票与停车票互换金额 | 55 元 | 无法核实 | 无法核实 |
+
+六份报告在协议层都标记为已完成。使用 JavaScript 服务端时，Python 客户端还在同一个 `context_id` 下并发提交这六份报告。等所有流结束，再按提交的逆序读取六个不同的任务 ID，每次都取回了对应的明细。两个方向在 Python SDK 1.4.1 和固定提交 `7402a0c` 上得到相同结果，JavaScript SDK 均为 1.3.0。
+
 ## 复跑
 
 在本目录的 Python 3.12 虚拟环境中执行。首次安装需要网络，实验运行时只连接本机。
@@ -41,3 +56,10 @@ python report_review.py
 ```
 
 发布版来自 PyPI。实验使用 A2A Python SDK 的公开 gRPC 和插件接口。SDK 采用 Apache-2.0 许可。[PyPI 1.4.1](https://pypi.org/project/a2a-sdk/1.4.1/) · [上游源码与许可证](https://github.com/a2aproject/a2a-python/tree/v1.4.1)
+
+复跑跨语言实验时，在装好上述 Python 依赖的环境中使用 Node.js 22，在本目录执行以下命令。测试会启动本机 gRPC 服务，结束后自动关闭。JavaScript SDK 采用 Apache-2.0 许可。[npm 1.3.0](https://www.npmjs.com/package/@a2a-js/sdk/v/1.3.0) · [JavaScript SDK 源码](https://github.com/a2aproject/a2a-js)
+
+```shell
+npm ci
+python check_js_interop.py
+```
