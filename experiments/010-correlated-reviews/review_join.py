@@ -11,6 +11,8 @@ import sys
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 
+from receipt_store import ReviewReceipts
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from claimcheck import verify
 
@@ -55,9 +57,14 @@ def review_draft(task_id: str, revision: int, claim_file: str) -> tuple[AmountRe
 
 
 class ReviewWorkflow(Workflow):
-    def __init__(self, *, shared_buffer: bool = False):
-        super().__init__(timeout=10)
+    def __init__(self, *, shared_buffer: bool = False, receipt_db: str | Path | None = None):
+        if shared_buffer and receipt_db is not None:
+            raise ValueError("shared_buffer and receipt_db cannot be used together")
+        # A timed-out asyncio.to_thread write can still commit when the SQLite lock clears.
+        super().__init__(timeout=10 if receipt_db is None else None)
         self.shared_buffer = shared_buffer
+        self._receipt_db = receipt_db
+        self._receipts: ReviewReceipts | None = None
 
     @step
     async def start(self, ctx: Context, ev: BeginReviews) -> AmountReview | PeriodReview | Boundary:
@@ -67,10 +74,20 @@ class ReviewWorkflow(Workflow):
 
     @step(num_workers=1)
     async def collect(self, ctx: Context, ev: AmountReview | PeriodReview | Boundary) -> StopEvent | None:
+        if self._receipt_db is not None and self._receipts is None:
+            self._receipts = await asyncio.to_thread(ReviewReceipts, self._receipt_db)
+
         if isinstance(ev, Boundary):
             if ev.finish:
+                if self._receipts is not None:
+                    return StopEvent(result=await asyncio.to_thread(self._receipts.status))
                 return StopEvent(result=await ctx.store.get("decisions", default=[]))
             ctx.write_event_to_stream(ev)
+            return None
+
+        if self._receipts is not None:
+            role = "amount" if isinstance(ev, AmountReview) else "period"
+            await asyncio.to_thread(self._receipts.record, ev.task_id, ev.revision, role, ev.passed)
             return None
 
         buffer_id = "shared" if self.shared_buffer else json.dumps([ev.task_id, ev.revision])
@@ -92,10 +109,11 @@ async def replay(
     *,
     shared_buffer: bool = False,
     restart_at: int | None = None,
+    receipt_db: str | Path | None = None,
 ) -> list[dict]:
     if restart_at is not None and not 0 <= restart_at <= len(reviews):
         raise ValueError("restart_at must be a boundary in the input sequence")
-    workflow = ReviewWorkflow(shared_buffer=shared_buffer)
+    workflow = ReviewWorkflow(shared_buffer=shared_buffer, receipt_db=receipt_db)
     prefix = len(reviews) if restart_at is None else restart_at
     handler = workflow.run(start_event=BeginReviews(initial=list(reviews[:prefix])))
     async for event in handler.stream_events():
@@ -105,7 +123,7 @@ async def replay(
     if restart_at is not None:
         snapshot = json.loads(json.dumps(handler.ctx.to_dict()))
         await handler.cancel_run()
-        workflow = ReviewWorkflow(shared_buffer=shared_buffer)
+        workflow = ReviewWorkflow(shared_buffer=shared_buffer, receipt_db=receipt_db)
         handler = workflow.run(ctx=Context.from_dict(workflow, snapshot))
 
     for review in reviews[prefix:]:
