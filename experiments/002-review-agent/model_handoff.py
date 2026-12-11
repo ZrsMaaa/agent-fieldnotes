@@ -45,6 +45,17 @@ def completion(model, role, request):
     return {"model": data.get("model", model), "answer": json.loads(message)}
 
 
+async def revise_returned(store, task_id, expected_revision, table, call, *, ttl_seconds=120):
+    """Claim a returned revision and submit its model-generated replacement, or skip it."""
+    job = store.claim_revision(task_id, expected_revision, ttl_seconds=ttl_seconds)
+    if job is None:
+        return None
+    returned = job["ticket"]
+    revised = await call("researcher", {"target": returned["target"], "table": table,
+                         "previous": returned["candidate"], "feedback": job["feedback"]})
+    return store.submit(task_id, expected_revision, revised, claim_token=job["token"])
+
+
 async def trial(db, call):
     source = HERE.parent / "006-claim-check"
     def read(name):
@@ -85,14 +96,9 @@ async def trial(db, call):
     if apply(await review(second)) != "revise":
         raise RuntimeError("Expected a revision request for the wrong-period draft")
 
-    researcher_db = ReviewStore(db.path)
-    job = researcher_db.revision_request(task)
-    if job is None:
-        raise RuntimeError(f"No revision request is pending for {task}")
-    returned = job["ticket"]
-    revised = await call("researcher", {"target": returned["target"], "table": table,
-                         "previous": returned["candidate"], "feedback": job["feedback"]})
-    third = researcher_db.submit(returned["task_id"], returned["revision"], revised)
+    third = await revise_returned(ReviewStore(db.path), task, second["revision"], table, call)
+    if third is None:
+        raise RuntimeError(f"No revision is available to claim for {task}")
     apply(await review(third))
     return {"decisions": decisions, "final": db.result(task)}
 

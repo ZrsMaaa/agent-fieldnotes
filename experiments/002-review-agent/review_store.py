@@ -8,7 +8,9 @@ from contextlib import closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
+import secrets
 import sqlite3
+import time
 
 
 def _json(value):
@@ -79,6 +81,23 @@ class ReviewStore:
             )""")
             if "feedback" not in {row[1] for row in db.execute("PRAGMA table_info(revisions)")}:
                 db.execute("ALTER TABLE revisions ADD COLUMN feedback TEXT")
+            db.execute("""CREATE TABLE IF NOT EXISTS revision_claims (
+                task_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                token TEXT NOT NULL,
+                expires_at_ns INTEGER NOT NULL,
+                PRIMARY KEY(task_id, revision),
+                FOREIGN KEY(task_id, revision) REFERENCES revisions(task_id, revision)
+            )""")
+            # Older workers insert without checking leases. The current owner
+            # consumes its lease in the same transaction before inserting.
+            db.execute("""CREATE TRIGGER IF NOT EXISTS require_consumed_revision_claim
+                BEFORE INSERT ON revisions
+                WHEN EXISTS (SELECT 1 FROM revision_claims
+                             WHERE task_id = NEW.task_id AND revision = NEW.revision - 1)
+                BEGIN
+                    SELECT RAISE(ABORT, 'A current claim token is required for this revision');
+                END""")
 
     def _connect(self):
         return sqlite3.connect(self.path, isolation_level=None, timeout=30)
@@ -99,8 +118,12 @@ class ReviewStore:
             if db.execute("SELECT target FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] != encoded:
                 raise ValueError("The task already has a different target")
 
-    def submit(self, task_id, expected_revision, candidate):
-        """Append to the expected head, or replay the receipt for the same append."""
+    def submit(self, task_id, expected_revision, candidate, *, claim_token=None):
+        """Append to the expected head, or replay the receipt for the same append.
+
+        A claimed draft requires its current, unexpired token for a new append.
+        A retry of a committed append can still recover the original receipt.
+        """
         if not _nonnegative_sqlite_integer(expected_revision) or expected_revision == 2**63 - 1:
             raise ValueError("expected_revision must be a nonnegative incrementable SQLite integer")
         candidate_json = _record_json(candidate)
@@ -115,6 +138,16 @@ class ReviewStore:
                 return _ticket(task_id, revision, target, existing[0])
             if expected_revision != (head or 0) or decision == "accept":
                 raise ValueError("Task is published or the expected revision is no longer current")
+            lease = db.execute("SELECT token, expires_at_ns FROM revision_claims WHERE task_id = ? AND revision = ?",
+                               (task_id, expected_revision)).fetchone()
+            if lease is None:
+                if claim_token is not None:
+                    raise ValueError("This revision has no matching claim")
+            else:
+                if lease[0] != claim_token or lease[1] <= time.time_ns():
+                    raise ValueError("A current claim token is required for this revision")
+                db.execute("DELETE FROM revision_claims WHERE task_id = ? AND revision = ?",
+                           (task_id, expected_revision))
             db.execute("INSERT INTO revisions(task_id, revision, candidate) VALUES (?, ?, ?)",
                        (task_id, revision, candidate_json))
             return _ticket(task_id, revision, target, candidate_json)
@@ -181,6 +214,34 @@ class ReviewStore:
         if decision != "revise":
             return None
         return _revision_request(task_id, revision, target, candidate, feedback)
+
+    def claim_revision(self, task_id, expected_revision, *, ttl_seconds=120):
+        """Claim the current returned draft, or return None if another worker owns it or it changed.
+
+        Submit the replacement with the returned token before the deadline. After
+        expiry, a worker must acquire a new token. Reading revision_page or
+        revision_request does not acquire or extend the claim.
+        """
+        if not _nonnegative_sqlite_integer(expected_revision):
+            raise ValueError("expected_revision must be a nonnegative SQLite integer")
+        if type(ttl_seconds) not in (int, float) or not 0 < ttl_seconds <= 2**63 - 1:
+            raise ValueError("ttl_seconds must be finite and positive")
+        with self._write() as db:
+            target, revision, candidate, decision, feedback = _head(db, task_id)
+            now = time.time_ns()
+            expires = now + int(ttl_seconds * 1_000_000_000)
+            if not now < expires <= 2**63 - 1:
+                raise ValueError("The lease deadline must fit in a SQLite integer at nanosecond precision")
+            if revision != expected_revision or decision != "revise":
+                return None
+            token = secrets.token_hex(16)
+            written = db.execute("""INSERT INTO revision_claims(task_id, revision, token, expires_at_ns)
+                VALUES (?, ?, ?, ?) ON CONFLICT(task_id, revision) DO UPDATE
+                SET token = excluded.token, expires_at_ns = excluded.expires_at_ns
+                WHERE revision_claims.expires_at_ns <= ?""", (task_id, revision, token, expires, now))
+            if written.rowcount == 0:
+                return None
+            return {**_revision_request(task_id, revision, target, candidate, feedback), "token": token}
 
     def pending_page(self, *, after=None, limit=100):
         """Return current pending tickets in task-ID order, strictly after the cursor.
