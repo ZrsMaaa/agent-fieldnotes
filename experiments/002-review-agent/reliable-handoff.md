@@ -45,27 +45,27 @@ def recover(store, send_for_review):
 
 ### 审核员退出后接手返工
 
-过去，退稿决定写进了数据库，退回理由却只在审核员进程的内存里。审核员写完决定就退出时，接手的人只能看到 `revise`。现在审核员在同一事务里提交决定和意见。取数员重启后可以这样找回上一版并交新稿。
+审核员在同一事务里提交退稿决定和意见。即使它在通知取数员之前退出，接班进程也可以只凭数据库路径找到下一份可办的退稿。下面的 `revise` 是应用自己的异步修订函数。
 
 ```python
-# 审核员
-store.decide(ticket, "revise", feedback="引用的是第四季度，请改用全年列")
+from review_store import ReviewStore
+from revision_worker import run_next_revision
 
-# 取数员可以在另一个进程运行，revise 是应用自己的修订函数。
-for job in store.revision_page(limit=100):
-    draft = job["ticket"]
-    task, version = draft["task_id"], draft["revision"]
-    claim = store.claim_revision(task, version, ttl_seconds=120)
-    if claim is None:
-        continue
-    draft = claim["ticket"]
-    candidate = revise(draft["target"], draft["candidate"], claim["feedback"])
-    store.submit(task, version, candidate, claim_token=claim["token"])
+async def repair_one(database_path, revise):
+    async def generate(job):
+        draft = job["ticket"]
+        return await revise(draft["target"], draft["candidate"], job["feedback"])
+
+    return await run_next_revision(ReviewStore(database_path), generate)
 ```
 
 新稿提交后，任务从返工队列转入待审队列。意见可以是模型给出的文本，也可以是规则复核员返回的字段列表。两个复核员同时退回同一稿时，首个提交成功的意见会保留，另一份不同意见得到 `conflict`。旧库升级时会保留历史退稿，未记录过的理由返回 `None`。[存储与分页接口](review_store.py)
 
-已知任务号的取数员可以调用 `revision_request(task_id)`，直接读取自己的退稿。数据库里同时有其他任务等待返工时，各取数员仍能独立继续工作。
+`claim_next_revision()` 按任务号选择一份最新退稿，跳过仍由其他进程持有的租约，并在同一个写事务里领取。模型调用在事务结束后开始。返回 `None` 表示本次没有领到工作，后续退稿或租约到期后可再尝试。异步入口 `run_next_revision()` 会在等待修订期间续期，失去租约时也可能返回 `None`。
+
+这个入口适合能处理库中任意退稿的取数员。领取顺序由任务号决定，持续退回的低编号任务可能排在更早退回的高编号任务前面。只能处理指定任务时，使用 `run_revision(store, task_id, version, generate)`。查看所有当前退稿时，使用 `revision_page()`，其中也包括其他人正在处理的稿件。
+
+在本目录运行 `python queue_discovery.py` 可复查事务数。实验把 500 份仍在处理的退稿排在唯一可领的退稿前面。每页 100 份，分页后逐份领取需要 6 页、501 次写事务；直接领取需要 1 次写事务，两者领到同一个任务。计数只覆盖发现并领取这一段。SQLite 仍要检查排在前面的记录，写入也仍由 SQLite 串行执行。[事务数对照](queue_discovery.py) · [双进程领取和到期接班测试](test_queue_recovery.py)
 
 单独运行下面的用例可以验证进程边界。审核进程写完退稿后立即退出，取数进程根据恢复出的输入匹配保存的模型调用。只有目标、原稿、意见和证据表都匹配时，回放才会交出下一版。[原始模型交互](model-handoff.json)
 

@@ -38,6 +38,7 @@ jobs:
       - run: python schedule_replay.py
       - run: python model_handoff.py
       - run: python worker_recovery.py
+      - run: python queue_discovery.py
   ag2:
     runs-on: ubuntu-latest
     steps:
