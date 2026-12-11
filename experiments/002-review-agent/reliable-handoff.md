@@ -63,7 +63,7 @@ async def repair_one(database_path, revise):
 
 `claim_next_revision()` 按任务号选择一份最新退稿，跳过仍由其他进程持有的租约，并在同一个写事务里领取。模型调用在事务结束后开始。返回 `None` 表示本次没有领到工作，后续退稿或租约到期后可再尝试。异步入口 `run_next_revision()` 会在等待修订期间续期，失去租约时也可能返回 `None`。
 
-这个入口适合能处理库中任意退稿的取数员。领取顺序由任务号决定，持续退回的低编号任务可能排在更早退回的高编号任务前面。只能处理指定任务时，使用 `run_revision(store, task_id, version, generate)`。查看所有当前退稿时，使用 `revision_page()`，其中也包括其他人正在处理的稿件。
+默认会领取任意目标。只能处理一组目标时，可传入 `eligible_targets`，每项是一个完整的原始目标对象。空集合表示当前没有能处理的工作。目标中的额外限定字段也参与匹配。领取顺序由任务号决定，持续退回的低编号任务可能排在更早退回的高编号任务前面。已知任务号和版本时，使用 `run_revision(store, task_id, version, generate)`。查看所有当前退稿时，使用 `revision_page()`，其中也包括其他人正在处理的稿件。
 
 在本目录运行 `python queue_discovery.py` 可复查事务数。实验把 500 份仍在处理的退稿排在唯一可领的退稿前面。每页 100 份，分页后逐份领取需要 6 页、501 次写事务；直接领取需要 1 次写事务，两者领到同一个任务。计数只覆盖发现并领取这一段。SQLite 仍要检查排在前面的记录，写入也仍由 SQLite 串行执行。[事务数对照](queue_discovery.py) · [双进程领取和到期接班测试](test_queue_recovery.py)
 
@@ -125,6 +125,16 @@ A 问苹果全年，B 问第四季度。A 先后提交两稿，B 提交一稿。
 一条轨迹可以让读者核对各角色实际见到的证据、给出的意见和状态变化。它没有测量不同模型的优劣、自然错答的频率或网络延迟。保存的记录可以逐条离线核对。已有指定网关授权与环境变量的使用者，可以用 `python model_handoff.py --live --record fresh-run.json` 单独采样一次。[原始角色输入与输出](model-handoff.json) · [在线调用及离线重放](model_handoff.py)
 
 ## AG2 原有入口与对照
+
+### 两个取数员各自只持有一家公司的财报
+
+同一个 SQLite 文件里有亚马逊和苹果两份 FY2024 营收退稿。亚马逊任务号排在前面，苹果取数员先启动。在此前的通用领取入口上，苹果取数员先取得了亚马逊的租约，随后因为苹果表里没有 AMZN 全年营收而报错。此时亚马逊取数员即使持有正确财报，也得等这份租约到期。`python -m unittest -v test_model_handoff.AG2HandoffTests` 包含这个旧行为的对照用例，可看到同一份稿一直到原租约到期才可重新领取。[当时的领取实现](https://github.com/ZrsMaaa/agent-fieldnotes/blob/0c2351be13d7f175e2a4f71d41dbef965254f63b/experiments/002-review-agent/review_store.py) · [对照用例](test_model_handoff.py)
+
+现在 `repair_next_with_evidence(store, researcher, evidence)` 从本地证据表列出有唯一单元格的目标，每项包含发行人、指标、财年和期间。在发放租约前，SQLite 将这些目标与建任务时保存的完整目标比对。缺少年份、同一目标有两条候选单元格、或任务带有表格未覆盖的额外限定时，稿件会留给其他取数员。这里假设应用提供可信的证据表；最终金额和引用仍须通过 ClaimCheck 复核。指定 `eligible_targets` 时需要 SQLite 支持 `json_each`，SQLite 3.38 起默认包含这项功能。
+
+在本目录安装 `requirements.txt` 后，运行 `python reliable_handoff.py --json`，查看 `mixed_evidence_returns`。两位 AG2 取数员按顺序在同一库接班，苹果稿发布第 2 版，引用 `net-sales-3`，为 391.035 十亿美元；亚马逊稿也发布第 2 版，引用 `ops-r8-c14`，为 637,959 百万美元。这次使用离线规则。并发回归另行让两个取数员的生成过程重叠，检查各自提交到正确的任务。[AG2 实验](reliable_handoff.py) · [领取与并发测试](test_queue_recovery.py)
+
+### 单位换算和延迟回执
 
 另一个入口使用 AG2 1.4.1 的两个具名 Agent 和本地规则。运行以下两行可看到旧版实际复核员因单位不同而拒绝等值金额；新复核员同时核对原始问题、金额和出处，接受等价换算，并能退回“用季度答全年”。拿掉反馈中的 `target.period`，取数员仍会选季度；恢复该字段，才会改选全年。亚马逊的两个重叠审核案例分别覆盖新版正确和新版错误。[双 Agent 交接](reliable_handoff.py) · [早期串行实验](README.md)
 

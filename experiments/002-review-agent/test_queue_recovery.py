@@ -82,6 +82,56 @@ class QueueRecoveryTests(unittest.TestCase):
         self.assertEqual([(t["task_id"], t["revision"], t["candidate"]) for t in pending],
                          [("A", 2, {"correction": "fix A"}), ("B", 2, {"correction": "fix B"})])
 
+    def test_scopes_match_the_complete_stored_target_and_skip_live_claims(self):
+        target = {"issuer": "甲", "periods": ["FY", "Q4"], "filters": {"year": 2024, "audited": True}}
+        equivalent = {"filters": {"audited": True, "year": 2024}, "periods": ["FY", "Q4"], "issuer": "甲"}
+        qualified = {**target, "currency": "USD"}
+        for task_id, goal in (("A", qualified), ("B", target), ("C", target)):
+            self.store.start(task_id, goal)
+            # The rejected drafts deliberately claim a target the task does not have.
+            draft = self.store.submit(task_id, 0, target if task_id == "A" else qualified)
+            self.store.decide(draft, "revise")
+
+        self.assertIsNone(self.store.claim_next_revision(eligible_targets=iter(())))
+        first = self.store.claim_next_revision(eligible_targets=iter([{"other": True}, equivalent]))
+        self.assertEqual(first["ticket"]["task_id"], "B")
+        other = ReviewStore(self.path)
+        second = other.claim_next_revision(eligible_targets=[equivalent])
+        self.assertEqual(second["ticket"]["task_id"], "C")
+        self.assertIsNone(other.claim_next_revision(eligible_targets=[equivalent]))
+        self.assertEqual(other.claim_next_revision(eligible_targets=None)["ticket"]["task_id"], "A")
+
+    def test_specialists_can_generate_at_the_same_time_from_the_same_database(self):
+        for task_id in ("A", "B"):
+            self.return_draft(task_id)
+
+        async def run():
+            started, finish = asyncio.Event(), asyncio.Event()
+
+            async def repair_b(job):
+                self.assertEqual(job["ticket"]["target"], {"target": "B"})
+                started.set()
+                await finish.wait()
+                return {"fixed": "B"}
+
+            async def repair_a(job):
+                self.assertEqual(job["ticket"]["target"], {"target": "A"})
+                return {"fixed": "A"}
+
+            first = asyncio.create_task(run_next_revision(self.store, repair_b, eligible_targets=[{"target": "B"}]))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                second = await run_next_revision(ReviewStore(self.path), repair_a, eligible_targets=[{"target": "A"}])
+                self.assertEqual(second["task_id"], "A")
+            finally:
+                finish.set()
+                repaired_b = await first
+            self.assertEqual(repaired_b["task_id"], "B")
+
+        asyncio.run(run())
+        self.assertEqual([(t["revision"], t["candidate"]) for t in self.store.pending_page()],
+                         [(2, {"fixed": "A"}), (2, {"fixed": "B"})])
+
     def test_restart_can_take_abandoned_work_at_expiry_and_fences_old_result(self):
         original = self.return_draft("A")
         receipt = self.path.with_suffix(".token")

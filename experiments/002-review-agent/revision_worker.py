@@ -42,9 +42,10 @@ async def run_revision(store, task_id, expected_revision, generate, *, ttl_secon
     return await _run_claim(store, claim, generate, ttl_seconds, timeout_seconds)
 
 
-async def run_next_revision(store, generate, *, ttl_seconds=120, timeout_seconds=300):
-    """Find and run one available revision using the same lease and budget as run_revision."""
-    return await _run_claim(store, store.claim_next_revision, generate, ttl_seconds, timeout_seconds)
+async def run_next_revision(store, generate, *, eligible_targets=None, ttl_seconds=120, timeout_seconds=300):
+    """Run one available revision matching the store's optional complete-target filter."""
+    claim = partial(store.claim_next_revision, eligible_targets=eligible_targets)
+    return await _run_claim(store, claim, generate, ttl_seconds, timeout_seconds)
 
 
 async def _run_claim(store, claim, generate, ttl_seconds, timeout_seconds):
