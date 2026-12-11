@@ -9,6 +9,10 @@ import sqlite3
 from review_store import _json, _nonnegative_sqlite_integer, _task_id
 
 
+class MissingOriginalEvidence(ValueError):
+    """The database contains neither a snapshot nor a recorded researcher request."""
+
+
 class UncertainModelCall(RuntimeError):
     def __init__(self, task_id, revision, attempt):
         self.attempt = attempt
@@ -25,11 +29,14 @@ def _key(task_id, revision):
     return _task_id(task_id), revision
 
 
-def _ensure_table(db):
+def _ensure_tables(db):
     db.execute("""CREATE TABLE IF NOT EXISTS model_revision_calls (
         task_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK (revision > 0),
         request TEXT NOT NULL, attempt TEXT NOT NULL, answer TEXT,
         PRIMARY KEY(task_id, revision)
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS model_task_evidence (
+        task_id TEXT PRIMARY KEY, evidence TEXT NOT NULL
     )""")
 
 
@@ -57,6 +64,34 @@ class ModelCallJournal:
         with self._write() as db:
             return self.begin_in(db, task_id, revision, request, retry_attempt=retry_attempt)
 
+    def save_evidence(self, task_id, evidence):
+        """Keep the same evidence for every researcher and reviewer on this task."""
+        task_id = _task_id(task_id)
+        encoded = _json(evidence)
+        with self._write() as db:
+            _ensure_tables(db)
+            db.execute("INSERT INTO model_task_evidence VALUES (?, ?) ON CONFLICT(task_id) DO NOTHING",
+                       (task_id, encoded))
+            saved, = db.execute("SELECT evidence FROM model_task_evidence WHERE task_id = ?", (task_id,)).fetchone()
+            if saved != encoded:
+                raise ValueError("A different evidence snapshot is recorded for this task")
+
+    def original_evidence(self, task_id):
+        task_id = _task_id(task_id)
+        with self._write() as db:
+            _ensure_tables(db)
+            snapshot = db.execute("SELECT evidence FROM model_task_evidence WHERE task_id = ?", (task_id,)).fetchone()
+            if snapshot is not None:
+                return json.loads(snapshot[0])
+            # Databases from before task snapshots still contain the researcher's complete input.
+            row = db.execute("SELECT request FROM model_revision_calls WHERE task_id = ? ORDER BY revision LIMIT 1",
+                             (task_id,)).fetchone()
+        if row is not None:
+            messages = json.loads(row[0])["body"]["messages"]
+            payload = next(message["content"] for message in messages if message["role"] == "user")
+            return json.loads(payload)["table"]
+        raise MissingOriginalEvidence("Cannot resume: the database contains no original evidence for this task")
+
     def begin_in(self, db, task_id, revision, request, *, retry_attempt=None):
         """Enroll in the caller's write transaction. Dispatch only after its commit."""
         if not db.in_transaction:
@@ -65,7 +100,7 @@ class ModelCallJournal:
         if not isinstance(request, dict):
             raise ValueError("The request descriptor must be a JSON object")
         encoded = _json(request)
-        _ensure_table(db)
+        _ensure_tables(db)
         row = db.execute("SELECT request, attempt, answer FROM model_revision_calls "
                          "WHERE task_id = ? AND revision = ?", key).fetchone()
         if row is None:
@@ -93,7 +128,7 @@ class ModelCallJournal:
             raise ValueError("The model answer must be a JSON object")
         encoded = _json(answer)
         with self._write() as db:
-            _ensure_table(db)
+            _ensure_tables(db)
             row = db.execute("SELECT attempt, answer FROM model_revision_calls "
                              "WHERE task_id = ? AND revision = ?", key).fetchone()
             if row is None or row[0] != attempt:

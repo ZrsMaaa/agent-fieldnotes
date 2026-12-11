@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,9 +12,9 @@ import sys
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
-from model_call_journal import ModelCallJournal, UncertainModelCall
+from model_call_journal import MissingOriginalEvidence, ModelCallJournal, UncertainModelCall
 from review_store import ReviewStore
-from revision_worker import run_revision
+from revision_worker import finish_store_write, run_revision
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
@@ -34,6 +35,7 @@ def canonical(obj):
 
 GATEWAY = "https://ai.semi-tech.com/v1/chat/completions"
 TASK = "apple-annual-sales"
+LEGACY_TABLE_SHA256 = "1ab4c4c7af8e0de9555ac7a485f4cecc0f20acf7daa9e8f504298afc8ac3abc0"
 
 
 def completion_body(model, role, request):
@@ -88,7 +90,7 @@ async def revise_returned(store, task_id, expected_revision, table, call, *, mod
         if job["attempt"] is None:
             return job["answer"]
         answer = await call("researcher", job["payload"])
-        await asyncio.to_thread(journal.complete, task_id, expected_revision, job["attempt"], answer)
+        await finish_store_write(journal.complete, task_id, expected_revision, job["attempt"], answer)
         return answer
 
     return await run_revision(store, task_id, expected_revision, generate, prepare=prepare if journal else None,
@@ -127,11 +129,14 @@ def create_trial_database(path):
         store = ReviewStore(staged)
         store.start(TASK, fixture("annual-question.json"))
         store.submit(TASK, 0, fixture("correct-year.json"))
+        table = fixture("apple.json")
+        ModelCallJournal(staged).save_evidence(TASK, table)
         # Neither operation replaces a file created by a competing starter.
         if os.name == "nt":
             os.rename(staged, path)
         else:
             os.link(staged, path)
+    return table
 
 
 def open_trial_database(path):
@@ -147,10 +152,13 @@ def open_trial_database(path):
     raise ValueError("The database does not contain the Apple annual-sales trial")
 
 
-async def trial(db, call, *, model=None, provider=GATEWAY):
-    target, table = fixture("annual-question.json"), fixture("apple.json")
+async def trial(db, call, *, model=None, provider=GATEWAY, table=None):
+    target = fixture("annual-question.json")
+    if table is None:
+        table = fixture("apple.json")
     task = TASK
     db.start(task, target)
+    ModelCallJournal(db.path).save_evidence(task, table)
     decisions = []
 
     def apply(reviewed):
@@ -178,9 +186,23 @@ async def trial(db, call, *, model=None, provider=GATEWAY):
 
 
 async def resume_trial(store, call, model, retry_attempt):
-    table = fixture("apple.json")
+    state = store.result(TASK)
+    if state["status"] == "published":
+        return state
     pending = store.pending(TASK)
-    if pending is None and store.result(TASK)["revision"] == 0:
+    journal = ModelCallJournal(store.path)
+    try:
+        table = journal.original_evidence(TASK)
+    except MissingOriginalEvidence:
+        # Only the known initial states can predate both the snapshot and a model decision.
+        if state["revision"] != 0 and not (pending and pending["revision"] == 1
+                                            and pending["candidate"] == fixture("correct-year.json")):
+            raise
+        table = fixture("apple.json")
+        if hashlib.sha256(canonical(table).encode()).hexdigest() != LEGACY_TABLE_SHA256:
+            raise ValueError("Cannot resume: the current table differs from the trial's original evidence")
+        journal.save_evidence(TASK, table)
+    if pending is None and state["revision"] == 0:
         # Older databases could expose a task before its first draft was written.
         pending = store.submit(TASK, 0, fixture("correct-year.json"))
     if pending and pending["revision"] == 1 and pending["candidate"] == fixture("correct-year.json"):
@@ -209,6 +231,7 @@ async def run(args):
     if args.resume and not args.database.is_file():
         raise ValueError("The review database to resume does not exist")
     database = args.database
+    initial_table = None
     if not args.resume:
         if args.live and args.record.exists():
             raise ValueError("Pass a new --record path for a live run")
@@ -217,7 +240,7 @@ async def run(args):
         if database is not None:
             if database.resolve() == args.record.resolve():
                 raise ValueError("Choose different paths for the database and the JSON record")
-            create_trial_database(database)
+            initial_table = create_trial_database(database)
             if args.live:
                 print(f"Review database: {database}", file=sys.stderr, flush=True)
     if args.live:
@@ -243,7 +266,7 @@ async def run(args):
         return
 
     with TemporaryDirectory() as tmp:
-        result = await trial(ReviewStore(database or Path(tmp) / "review.db"), call,
+        result = await trial(ReviewStore(database or Path(tmp) / "review.db"), call, table=initial_table,
                              model=args.model if args.live else record.get("requested_model"),
                              provider=GATEWAY if args.live else "recorded-gateway-replay")
     if args.live:

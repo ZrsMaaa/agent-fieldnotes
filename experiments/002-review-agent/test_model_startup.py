@@ -13,7 +13,7 @@ from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 
-from model_handoff import fixture, run
+from model_handoff import create_trial_database, fixture, run
 from review_store import ReviewStore
 
 
@@ -70,6 +70,47 @@ class ModelStartupTests(unittest.TestCase):
                     self.invoke(path)
                 self.assertEqual(path.read_bytes(), original)
                 self.gateway.assert_not_called()
+
+    def test_published_first_draft_already_contains_its_original_evidence(self):
+        path = self.root / "seeded.sqlite"
+        create_trial_database(path)
+
+        def missing_table(name):
+            if name == "apple.json":
+                raise FileNotFoundError(name)
+            return fixture(name)
+
+        with patch("model_handoff.fixture", side_effect=missing_table):
+            self.invoke(path)
+        self.assertEqual(ReviewStore(path).result(self.task), self.record["result"]["final"])
+
+    def test_legacy_startup_does_not_bind_a_changed_checkout_table(self):
+        changed = fixture("apple.json")
+        changed["cells"][0]["amount"] = "0"
+        for first_draft in (False, True):
+            with self.subTest(first_draft=first_draft):
+                path = self.root / f"drift-{first_draft}.sqlite"
+                store = ReviewStore(path)
+                store.start(self.task, fixture("annual-question.json"))
+                if first_draft:
+                    store.submit(self.task, 0, fixture("correct-year.json"))
+                before = store.result(self.task)
+                with patch("model_handoff.fixture", side_effect=lambda n: changed if n == "apple.json" else fixture(n)):
+                    with self.assertRaisesRegex(ValueError, "original evidence"):
+                        self.invoke(path)
+                self.assertEqual(store.result(self.task), before)
+                self.gateway.assert_not_called()
+
+    def test_legacy_unexpected_first_draft_needs_recorded_evidence(self):
+        path = self.root / "different-first.sqlite"
+        store = ReviewStore(path)
+        store.start(self.task, fixture("annual-question.json"))
+        store.submit(self.task, 0, fixture("quarter-answer.json"))
+        before = store.result(self.task)
+        with self.assertRaisesRegex(ValueError, "no original evidence"):
+            self.invoke(path)
+        self.gateway.assert_not_called()
+        self.assertEqual(store.result(self.task), before)
 
     def test_two_concurrent_starts_only_dispatch_one_trial(self):
         path = self.root / "race.sqlite"
