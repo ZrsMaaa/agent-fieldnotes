@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from contextlib import closing, contextmanager
+from itertools import chain
 import json
 import operator
 from pathlib import Path
@@ -68,7 +69,7 @@ def _session(path, thread_id):
     with closing(sqlite3.connect(str(path) + ".lock.sqlite", timeout=30)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         with SqliteSaver.from_conn_string(str(path)) as saver:
-            yield build_review_graph(saver), {"configurable": {"thread_id": thread_id}}
+            yield build_review_graph(saver), {"configurable": {"thread_id": thread_id}}, saver.conn
 
 
 def _snapshot(state):
@@ -80,55 +81,90 @@ def _snapshot(state):
     }
 
 
+def _unrecorded_replies(current, replies):
+    processed = {item["id"]: item for item in current["outcomes"]}
+    pending = {item["id"]: item["draft"] for item in current["pending"]}
+    new = {}
+    for reply in replies:
+        if not isinstance(reply, Mapping) or not isinstance(reply.get("id"), str):
+            raise ValueError("A decision needs its interrupt ID")
+        key = reply["id"]
+        draft, decision = reply.get("draft"), reply.get("decision")
+        if not isinstance(draft, str) or decision not in ("publish", "revise"):
+            raise ValueError("A decision needs a draft and either publish or revise")
+        receipt = {"id": key, "draft": draft, "decision": decision}
+        previous = processed.get(key) or new.get(key)
+        if previous is not None:
+            if previous != receipt:
+                raise ValueError(f"Conflicting reply for interrupt {key}")
+        elif pending.get(key) != draft:
+            raise ValueError(f"No pending interrupt {key} for {draft}")
+        else:
+            new[key] = receipt
+    return new
+
+
+def _accepted_batch(db, thread_id):
+    # A checkpoint from an earlier version has no journal until its first submission.
+    journal = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'parallel_review_batches'"
+    ).fetchone()
+    if journal is None:
+        return {}
+    row = db.execute(
+        "SELECT replies FROM parallel_review_batches WHERE thread_id = ?", (thread_id,)
+    ).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def _apply_replies(graph, config, db, state, replies):
+    current = _snapshot(state)
+    thread_id = config["configurable"]["thread_id"]
+    accepted = _accepted_batch(db, thread_id)
+    outstanding = _unrecorded_replies(current, chain(accepted.values(), replies))
+    if outstanding:
+        if outstanding != accepted:
+            # Commit the entire validated batch before the saver writes either outcome.
+            with db:
+                db.execute("""CREATE TABLE IF NOT EXISTS parallel_review_batches (
+                    thread_id TEXT PRIMARY KEY NOT NULL, replies TEXT NOT NULL)""")
+                db.execute(
+                    "INSERT OR REPLACE INTO parallel_review_batches (thread_id, replies) VALUES (?, ?)",
+                    (thread_id, json.dumps(outstanding)),
+                )
+        graph.invoke(Command(resume=outstanding), config, durability="sync")
+        current = _snapshot(graph.get_state(config))
+        recorded = {item["id"]: item for item in current["outcomes"]}
+        if any(recorded.get(key) != receipt for key, receipt in outstanding.items()):
+            raise RuntimeError("LangGraph did not record all submitted decisions")
+    if accepted or outstanding:
+        with db:
+            db.execute("DELETE FROM parallel_review_batches WHERE thread_id = ?", (thread_id,))
+    return current
+
+
 def start_reviews(path, thread_id):
     """Start or recover the review thread and return its durable approvals."""
-    with _session(path, thread_id) as (graph, config):
+    with _session(path, thread_id) as (graph, config, db):
         state = graph.get_state(config)
         if state.created_at is None:
             drafts = {name: _fixture(file) for name, file in DRAFT_FILES.items()}
             graph.invoke({"drafts": drafts, "outcomes": []}, config, durability="sync")
+            state = graph.get_state(config)
         elif len(state.next) > len(state.interrupts):
             # Each reviewer pauses once. A worker may exit after its task is
             # checkpointed but before the pending question is saved.
             graph.invoke(None, config, durability="sync")
-        else:
-            return _snapshot(state)
-        return _snapshot(graph.get_state(config))
+            state = graph.get_state(config)
+        return _apply_replies(graph, config, db, state, ())
 
 
 def read_reviews(path, thread_id):
-    with _session(path, thread_id) as (graph, config):
+    with _session(path, thread_id) as (graph, config, _):
         return _snapshot(graph.get_state(config))
 
 
 def submit_decisions(path, thread_id, replies: Iterable[Mapping]):
     """Apply addressed replies as one batch and return the persisted review state."""
-    with _session(path, thread_id) as (graph, config):
-        current = _snapshot(graph.get_state(config))
-        processed = {item["id"]: item for item in current["outcomes"]}
-        pending = {item["id"]: item["draft"] for item in current["pending"]}
-        new = {}
-        for reply in replies:
-            if not isinstance(reply, Mapping) or not isinstance(reply.get("id"), str):
-                raise ValueError("A decision needs its interrupt ID")
-            key = reply["id"]
-            draft, decision = reply.get("draft"), reply.get("decision")
-            if not isinstance(draft, str) or decision not in ("publish", "revise"):
-                raise ValueError("A decision needs a draft and either publish or revise")
-            receipt = {"id": key, "draft": draft, "decision": decision}
-            previous = processed.get(key) or new.get(key)
-            if previous is not None:
-                if previous != receipt:
-                    raise ValueError(f"Conflicting reply for interrupt {key}")
-            elif pending.get(key) != draft:
-                raise ValueError(f"No pending interrupt {key} for {draft}")
-            else:
-                new[key] = receipt
-        if not new:
-            return current
-        graph.invoke(Command(resume=new), config, durability="sync")
-        saved = _snapshot(graph.get_state(config))
-        recorded = {item["id"]: item for item in saved["outcomes"]}
-        if any(recorded.get(key) != receipt for key, receipt in new.items()):
-            raise RuntimeError("LangGraph did not record all submitted decisions")
-        return saved
+    with _session(path, thread_id) as (graph, config, db):
+        return _apply_replies(graph, config, db, graph.get_state(config), replies)
