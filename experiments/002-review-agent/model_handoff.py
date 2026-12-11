@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
 from review_store import ReviewStore
+from revision_worker import run_revision
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
@@ -45,15 +46,15 @@ def completion(model, role, request):
     return {"model": data.get("model", model), "answer": json.loads(message)}
 
 
-async def revise_returned(store, task_id, expected_revision, table, call, *, ttl_seconds=120):
+async def revise_returned(store, task_id, expected_revision, table, call, *, ttl_seconds=120, timeout_seconds=300):
     """Claim a returned revision and submit its model-generated replacement, or skip it."""
-    job = store.claim_revision(task_id, expected_revision, ttl_seconds=ttl_seconds)
-    if job is None:
-        return None
-    returned = job["ticket"]
-    revised = await call("researcher", {"target": returned["target"], "table": table,
-                         "previous": returned["candidate"], "feedback": job["feedback"]})
-    return store.submit(task_id, expected_revision, revised, claim_token=job["token"])
+    async def generate(job):
+        returned = job["ticket"]
+        return await call("researcher", {"target": returned["target"], "table": table,
+                          "previous": returned["candidate"], "feedback": job["feedback"]})
+
+    return await run_revision(store, task_id, expected_revision, generate, ttl_seconds=ttl_seconds,
+                              timeout_seconds=timeout_seconds)
 
 
 async def trial(db, call):

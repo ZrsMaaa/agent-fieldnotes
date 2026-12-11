@@ -14,6 +14,7 @@ from ag2 import Agent
 from handoff import RuleConfig, review
 from replay import CITATION
 from review_store import ReviewStore
+from revision_worker import run_revision
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "006-claim-check"
@@ -76,7 +77,7 @@ def apply_verdict(store, response):
             "status": verdict["status"], "mismatches": verdict["mismatches"], "effect": effect}
 
 
-async def correct_period(store, researcher):
+async def correct_period(store, researcher, *, ttl_seconds=120, timeout_seconds=300):
     task = "apple-annual"
     target = load("annual-question.json")
     evidence = load("apple.json")
@@ -90,14 +91,15 @@ async def correct_period(store, researcher):
 
     without_feedback = await ask(researcher, {"draft": draft, "feedback": [], "target": target, "evidence": evidence})
     require(verify(evidence, without_feedback, target)["mismatches"], ["target.period"])
-    researcher_db = ReviewStore(store.path)
-    job = researcher_db.claim_revision(task, first["revision"])
-    if job is None:
-        raise RuntimeError(f"No revision is available to claim for {task}")
-    returned = job["ticket"]
-    revision = await ask(researcher, {"draft": returned["candidate"], "feedback": job["feedback"],
+    async def generate(job):
+        returned = job["ticket"]
+        return await ask(researcher, {"draft": returned["candidate"], "feedback": job["feedback"],
                                       "target": returned["target"], "evidence": evidence})
-    second = researcher_db.submit(returned["task_id"], returned["revision"], revision, claim_token=job["token"])
+
+    second = await run_revision(store, task, first["revision"], generate, ttl_seconds=ttl_seconds,
+                                timeout_seconds=timeout_seconds)
+    if second is None:
+        raise RuntimeError(f"No revision is available to claim for {task}")
     second_result = apply_verdict(store, await ask(reviewer, second))
     published = store.result(task)["published"]
     require(second_result["effect"], "published")
