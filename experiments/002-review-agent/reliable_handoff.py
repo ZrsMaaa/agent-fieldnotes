@@ -68,31 +68,38 @@ def reviewer_for(evidence):
 def apply_verdict(store, response):
     ticket, verdict = response["ticket"], response["verdict"]
     decision = "accept" if verdict["status"] == "verified" else "revise"
-    effect = store.decide(ticket, decision)
+    feedback = None
+    if decision == "revise":
+        feedback = verdict["mismatches"] or [verdict["reason"]]
+    effect = store.decide(ticket, decision, feedback=feedback)
     return {"revision": ticket["revision"], "digest": ticket["digest"], "decision": decision,
             "status": verdict["status"], "mismatches": verdict["mismatches"], "effect": effect}
 
 
 async def correct_period(store, researcher):
+    task = "apple-annual"
     target = load("annual-question.json")
     evidence = load("apple.json")
     reviewer = reviewer_for(evidence)
-    store.start("apple-annual", target)
+    store.start(task, target)
     draft = await ask(researcher, {"draft": load("quarter-answer.json")})
-    first = store.submit("apple-annual", 0, draft)
-    response = await ask(reviewer, first)
-    feedback = response["verdict"]
-    first_result = apply_verdict(store, response)
-    require((feedback["mismatches"], first_result["effect"]), (["target.period"], "revise"))
-    require(store.result("apple-annual")["published"], None)
+    first = store.submit(task, 0, draft)
+    first_result = apply_verdict(store, await ask(reviewer, first))
+    require((first_result["mismatches"], first_result["effect"]), (["target.period"], "revise"))
+    require(store.result(task)["published"], None)
 
     without_feedback = await ask(researcher, {"draft": draft, "feedback": [], "target": target, "evidence": evidence})
     require(verify(evidence, without_feedback, target)["mismatches"], ["target.period"])
-    revision = await ask(researcher, {"draft": draft, "feedback": feedback["mismatches"],
-                                      "target": target, "evidence": evidence})
-    second = store.submit("apple-annual", first["revision"], revision)
+    researcher_db = ReviewStore(store.path)
+    job = researcher_db.revision_request(task)
+    if job is None:
+        raise RuntimeError(f"No revision request is pending for {task}")
+    returned = job["ticket"]
+    revision = await ask(researcher, {"draft": returned["candidate"], "feedback": job["feedback"],
+                                      "target": returned["target"], "evidence": evidence})
+    second = researcher_db.submit(returned["task_id"], returned["revision"], revision)
     second_result = apply_verdict(store, await ask(reviewer, second))
-    published = store.result("apple-annual")["published"]
+    published = store.result(task)["published"]
     require(second_result["effect"], "published")
     require(published, load("correct-year.json"))
     return {"reviews": [first_result, second_result], "period_without_feedback": without_feedback["period"],

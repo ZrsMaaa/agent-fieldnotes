@@ -65,7 +65,11 @@ async def trial(db, call):
         ticket, reply = reviewed
         verdict = verify(table, ticket["candidate"], ticket["target"])
         decision = reply["decision"] if verdict["status"] == "verified" else "revise"
-        result = db.decide(ticket, decision)
+        feedback = reply["feedback"] if decision == "revise" else None
+        if decision != reply["decision"]:
+            detail = ", ".join(verdict["mismatches"]) or verdict["reason"]
+            feedback = f"Evidence check failed: {detail}"
+        result = db.decide(ticket, decision, feedback=feedback)
         decisions.append({"revision": ticket["revision"], "model_decision": reply["decision"],
                           "evidence_check": verdict["status"], "store": result})
         return result
@@ -78,11 +82,17 @@ async def trial(db, call):
     second = db.submit(task, 1, read("quarter-answer.json"))
     if apply(await initial_request) != "stale" or db.result(task)["published"] is not None:
         raise RuntimeError("An earlier review altered the published answer")
-    checked = await review(second)
-    apply(checked)
-    revised = await call("researcher", {"target": target, "table": table,
-                         "previous": second["candidate"], "feedback": checked[1]["feedback"]})
-    third = db.submit(task, 2, revised)
+    if apply(await review(second)) != "revise":
+        raise RuntimeError("Expected a revision request for the wrong-period draft")
+
+    researcher_db = ReviewStore(db.path)
+    job = researcher_db.revision_request(task)
+    if job is None:
+        raise RuntimeError(f"No revision request is pending for {task}")
+    returned = job["ticket"]
+    revised = await call("researcher", {"target": returned["target"], "table": table,
+                         "previous": returned["candidate"], "feedback": job["feedback"]})
+    third = researcher_db.submit(returned["task_id"], returned["revision"], revised)
     apply(await review(third))
     return {"decisions": decisions, "final": db.result(task)}
 

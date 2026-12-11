@@ -31,6 +31,11 @@ def _ticket(task_id, revision, target_json, candidate_json):
     return {**payload, "digest": digest}
 
 
+def _revision_request(task_id, revision, target_json, candidate_json, feedback_json):
+    return {"ticket": _ticket(task_id, revision, target_json, candidate_json),
+            "feedback": json.loads(feedback_json) if feedback_json is not None else None}
+
+
 def _record_json(record):
     if not isinstance(record, dict):
         raise ValueError("Targets and candidates must be JSON objects")
@@ -49,7 +54,7 @@ def _task_id(value):
 
 
 def _head(db, task_id):
-    row = db.execute("""SELECT tasks.target, revisions.revision, revisions.candidate, revisions.decision
+    row = db.execute("""SELECT tasks.target, revisions.revision, revisions.candidate, revisions.decision, revisions.feedback
         FROM tasks LEFT JOIN revisions ON revisions.task_id = tasks.id
         WHERE tasks.id = ? ORDER BY revision DESC LIMIT 1""", (_task_id(task_id),)).fetchone()
     if row is None:
@@ -69,8 +74,11 @@ class ReviewStore:
                 revision INTEGER NOT NULL CHECK(revision > 0),
                 candidate TEXT NOT NULL,
                 decision TEXT CHECK(decision IN ('accept', 'revise')),
+                feedback TEXT,
                 PRIMARY KEY(task_id, revision)
             )""")
+            if "feedback" not in {row[1] for row in db.execute("PRAGMA table_info(revisions)")}:
+                db.execute("ALTER TABLE revisions ADD COLUMN feedback TEXT")
 
     def _connect(self):
         return sqlite3.connect(self.path, isolation_level=None, timeout=30)
@@ -98,7 +106,7 @@ class ReviewStore:
         candidate_json = _record_json(candidate)
         revision = expected_revision + 1
         with self._write() as db:
-            target, head, _, decision = _head(db, task_id)
+            target, head, _, decision, _ = _head(db, task_id)
             existing = db.execute("SELECT candidate FROM revisions WHERE task_id = ? AND revision = ?",
                                   (task_id, revision)).fetchone()
             if existing is not None:
@@ -111,37 +119,44 @@ class ReviewStore:
                        (task_id, revision, candidate_json))
             return _ticket(task_id, revision, target, candidate_json)
 
-    def decide(self, ticket, decision):
-        """Apply a decision only to this exact receipt while it is the current head."""
+    def decide(self, ticket, decision, *, feedback=None):
+        """Record this receipt's decision and optional revision feedback atomically.
+
+        A retry is a duplicate only if both decision and feedback match the
+        original. A historical decision without feedback is replayed with None.
+        """
         if decision not in ("accept", "revise") or not isinstance(ticket, dict):
             return "invalid"
         task_id = ticket.get("task_id")
         revision = ticket.get("revision")
         if not isinstance(task_id, str) or not _nonnegative_sqlite_integer(revision) or revision == 0:
             return "invalid"
+        if feedback is not None and (decision != "revise" or not isinstance(feedback, (str, dict, list))):
+            return "invalid"
         try:
             supplied = _json(ticket)
+            feedback_json = None if feedback is None else _json(feedback)
         except ValueError:
             return "invalid"
         with self._write() as db:
-            row = db.execute("""SELECT tasks.target, revisions.candidate, revisions.decision
+            row = db.execute("""SELECT tasks.target, revisions.candidate, revisions.decision, revisions.feedback
                 FROM revisions JOIN tasks ON tasks.id = revisions.task_id
                 WHERE task_id = ? AND revision = ?""", (task_id, revision)).fetchone()
             if row is None or supplied != _json(_ticket(task_id, revision, row[0], row[1])):
                 return "invalid"
             if row[2] is not None:
-                return "duplicate" if row[2] == decision else "conflict"
+                return "duplicate" if row[2:] == (decision, feedback_json) else "conflict"
             if db.execute("SELECT 1 FROM revisions WHERE task_id = ? AND revision > ? LIMIT 1",
                           (task_id, revision)).fetchone():
                 return "stale"
-            db.execute("UPDATE revisions SET decision = ? WHERE task_id = ? AND revision = ?",
-                       (decision, task_id, revision))
+            db.execute("UPDATE revisions SET decision = ?, feedback = ? WHERE task_id = ? AND revision = ?",
+                       (decision, feedback_json, task_id, revision))
             return "published" if decision == "accept" else "revise"
 
     def result(self, task_id):
         """Read the latest revision, with the candidate exposed only after acceptance."""
         with closing(self._connect()) as db:
-            _, revision, candidate, decision = _head(db, task_id)
+            _, revision, candidate, decision, _ = _head(db, task_id)
         status = {None: "awaiting_review", "revise": "revise", "accept": "published"}[decision]
         return {"task_id": task_id, "revision": revision or 0,
                 "status": status if revision else "awaiting_candidate",
@@ -154,10 +169,18 @@ class ReviewStore:
         next candidate must be submitted against that revision first.
         """
         with closing(self._connect()) as db:
-            target, revision, candidate, decision = _head(db, task_id)
+            target, revision, candidate, decision, _ = _head(db, task_id)
         if revision is None or decision is not None:
             return None
         return _ticket(task_id, revision, target, candidate)
+
+    def revision_request(self, task_id):
+        """Return the current rejected draft and feedback for a known task, if any."""
+        with closing(self._connect()) as db:
+            target, revision, candidate, decision, feedback = _head(db, task_id)
+        if decision != "revise":
+            return None
+        return _revision_request(task_id, revision, target, candidate, feedback)
 
     def pending_page(self, *, after=None, limit=100):
         """Return current pending tickets in task-ID order, strictly after the cursor.
@@ -165,14 +188,24 @@ class ReviewStore:
         Reading does not claim a ticket. Start another pass from None to discover
         work added for a task whose ID this pass has already visited.
         """
+        return [_ticket(*row[:4]) for row in self._page(None, after, limit)]
+
+    def revision_page(self, *, after=None, limit=100):
+        """Return current drafts awaiting revision, with the original ticket and feedback.
+
+        Feedback is None for decisions recorded without it. Submit a replacement
+        against the returned ticket's revision. Pagination follows pending_page.
+        """
+        return [_revision_request(*row) for row in self._page("revise", after, limit)]
+
+    def _page(self, decision, after, limit):
         if not _nonnegative_sqlite_integer(limit) or limit == 0:
             raise ValueError("limit must be a positive SQLite integer")
         cursor = "" if after is None else _task_id(after)
         with closing(self._connect()) as db:
-            rows = db.execute("""SELECT t.id, r.revision, t.target, r.candidate
+            return db.execute("""SELECT t.id, r.revision, t.target, r.candidate, r.feedback
                 FROM tasks AS t JOIN revisions AS r ON r.task_id = t.id
                 WHERE t.id > ? AND r.revision = (
                     SELECT MAX(revision) FROM revisions WHERE task_id = t.id
-                ) AND r.decision IS NULL
-                ORDER BY t.id LIMIT ?""", (cursor, limit)).fetchall()
-        return [_ticket(*row) for row in rows]
+                ) AND r.decision IS ?
+                ORDER BY t.id LIMIT ?""", (cursor, decision, limit)).fetchall()

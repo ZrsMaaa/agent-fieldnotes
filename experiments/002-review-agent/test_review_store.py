@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -20,6 +21,9 @@ def race_operation(db, operation, payload, ready, start, answers):
         raise RuntimeError("Parent did not release the race")
     if operation == "accept":
         outcome = store.decide(payload, "accept")
+    elif operation == "return":
+        ticket, feedback = payload
+        outcome = store.decide(ticket, "revise", feedback=feedback)
     else:
         try:
             store.submit("A", 1, payload)
@@ -33,6 +37,33 @@ def race_operation(db, operation, payload, ready, start, answers):
 def commit_without_dispatch(db, candidate):
     ReviewStore(db).submit("A", 0, candidate)
     os._exit(23)
+
+
+def replay_financial_call(role, **request):
+    directory = Path(__file__).resolve().parent
+    request["table"] = json.loads((directory.parent / "006-claim-check" / "apple.json").read_bytes())
+    calls = json.loads((directory / "model-handoff.json").read_bytes())["calls"]
+    answers = [call["answer"] for call in calls if call["role"] == role and call["request"] == request]
+    if len(answers) != 1:
+        raise AssertionError(f"Recovered {role} input does not match a recorded call")
+    return answers[0]
+
+
+def return_draft_then_exit(db):
+    store = ReviewStore(db)
+    ticket, = store.pending_page()
+    review = replay_financial_call("reviewer", target=ticket["target"], candidate=ticket["candidate"])
+    outcome = store.decide(ticket, review["decision"], feedback=review["feedback"])
+    os._exit(23 if outcome == "revise" else 1)
+
+
+def resubmit_after_restart(db):
+    store = ReviewStore(db)
+    job, = store.revision_page()
+    ticket = job["ticket"]
+    updated = replay_financial_call("researcher", target=ticket["target"],
+                                    previous=ticket["candidate"], feedback=job["feedback"])
+    store.submit(ticket["task_id"], ticket["revision"], updated)
 
 
 class ReviewStoreTests(unittest.TestCase):
@@ -216,6 +247,103 @@ class ReviewStoreTests(unittest.TestCase):
         self.assertEqual(self.race(ops), ["duplicate", "published"])
         self.assertEqual(self.store.result("A")["published"], self.annual)
         self.assertEqual(self.store.pending_page(), [])
+
+    def test_new_researcher_can_resume_after_reviewer_exits(self):
+        self.store.submit("A", 0, self.quarter)
+        ctx = multiprocessing.get_context("spawn")
+        for worker, expected in [(return_draft_then_exit, 23), (resubmit_after_restart, 0)]:
+            child = ctx.Process(target=worker, args=(self.path,))
+            child.start()
+            try:
+                child.join(15)
+                self.assertEqual(child.exitcode, expected)
+            finally:
+                if child.is_alive():
+                    child.terminate()
+                    child.join(5)
+        self.assertEqual(self.store.revision_page(), [])
+        updated, = self.store.pending_page()
+        self.assertEqual(updated["candidate"], self.annual)
+        self.assertEqual(updated["revision"], 2)
+        self.assertEqual(self.store.decide(updated, "accept"), "published")
+        self.assertEqual(self.store.result("A")["published"], self.annual)
+
+    def test_first_feedback_survives_redelivery_conflict_and_late_review(self):
+        ticket = self.store.submit("A", 0, self.quarter)
+        reason = {"mismatches": ["target.period"], "comment": "请复核全年数"}
+        self.assertEqual(self.store.decide(ticket, "revise", feedback=reason), "revise")
+        reopened = ReviewStore(self.path)
+        self.assertEqual(reopened.decide(ticket, "revise", feedback=dict(reversed(reason.items()))), "duplicate")
+        self.assertEqual(reopened.decide(ticket, "revise", feedback="different reason"), "conflict")
+        self.assertEqual(reopened.decide(ticket, "accept"), "conflict")
+        self.assertEqual(reopened.revision_page(), [{"ticket": ticket, "feedback": reason}])
+        self.assertEqual(reopened.revision_request("A"), {"ticket": ticket, "feedback": reason})
+        next_ticket = reopened.submit("A", 1, self.annual)
+        self.assertEqual(reopened.decide(ticket, "revise", feedback=reason), "duplicate")
+        self.assertEqual(reopened.revision_page(), [])
+        self.assertIsNone(reopened.revision_request("A"))
+        self.assertEqual(reopened.pending_page(), [next_ticket])
+
+    def test_two_reviewers_returning_different_feedback_keep_one_intact(self):
+        ticket = self.store.submit("A", 0, self.quarter)
+        reasons = ["Wrong period", "Please cite the annual sales column"]
+        self.assertEqual(self.race([("return", (ticket, reason)) for reason in reasons]), ["conflict", "revise"])
+        job, = ReviewStore(self.path).revision_page()
+        self.assertEqual(job["ticket"], ticket)
+        self.assertIn(job["feedback"], reasons)
+        self.assertEqual(self.store.decide(ticket, "revise", feedback=job["feedback"]), "duplicate")
+
+    def test_invalid_feedback_leaves_current_ticket_pending(self):
+        ticket = self.store.submit("A", 0, self.quarter)
+        for decision, feedback in [("accept", "approve"), ("revise", {"reason": float("nan")})]:
+            with self.subTest(decision=decision):
+                self.assertEqual(self.store.decide(ticket, decision, feedback=feedback), "invalid")
+        self.assertEqual(self.store.pending_page(), [ticket])
+        self.assertEqual(self.store.revision_page(), [])
+
+    def test_revision_pages_only_discover_current_returned_drafts(self):
+        tickets = {}
+        for key in "DBCA":
+            self.store.start(key, self.target)
+            tickets[key] = self.store.submit(key, 0, self.quarter)
+        for key in "ACD":
+            self.store.decide(tickets[key], "revise", feedback=key)
+        self.store.decide(tickets["B"], "accept")
+        self.assertIsNone(self.store.revision_request("B"))
+        with self.assertRaises(ValueError):
+            self.store.revision_request("unknown")
+        first = [{"ticket": tickets[key], "feedback": key} for key in "AC"]
+        self.assertEqual(self.store.revision_page(limit=2), first)
+        self.assertEqual(self.store.revision_page(after="C", limit=2),
+                         [{"ticket": tickets["D"], "feedback": "D"}])
+        self.store.submit("C", 1, self.annual)
+        self.assertEqual([job["ticket"]["task_id"] for job in self.store.revision_page()], ["A", "D"])
+
+    def test_upgrade_preserves_existing_review_decisions_and_tickets(self):
+        # This is the on-disk schema used before feedback was saved.
+        old_path = self.path.with_name("existing.sqlite")
+        with sqlite3.connect(old_path) as db:
+            db.executescript("""
+                CREATE TABLE tasks(id TEXT PRIMARY KEY, target TEXT NOT NULL);
+                CREATE TABLE revisions(task_id TEXT NOT NULL REFERENCES tasks(id),
+                  revision INTEGER NOT NULL CHECK(revision > 0), candidate TEXT NOT NULL,
+                  decision TEXT CHECK(decision IN ('accept', 'revise')), PRIMARY KEY(task_id, revision));
+            """)
+            for key, verdict in [("A", "revise"), ("B", "accept"), ("C", None)]:
+                db.execute("INSERT INTO tasks VALUES (?, ?)", (key, json.dumps(self.target)))
+                db.execute("INSERT INTO revisions VALUES (?, 1, ?, ?)", (key, json.dumps(self.quarter), verdict))
+        db.close()
+        upgraded = ReviewStore(old_path)
+        job, = upgraded.revision_page()
+        self.assertIsNone(job["feedback"])
+        self.assertEqual(job["ticket"]["candidate"], self.quarter)
+        self.assertEqual(upgraded.decide(job["ticket"], "revise"), "duplicate")
+        self.assertEqual(upgraded.result("B")["published"], self.quarter)
+        pending, = upgraded.pending_page()
+        self.assertEqual(upgraded.decide(pending, "revise", feedback="Use the annual period"), "revise")
+        jobs = ReviewStore(old_path).revision_page()
+        self.assertEqual([(job["ticket"]["task_id"], job["feedback"]) for job in jobs],
+                         [("A", None), ("C", "Use the annual period")])
 
 
 if __name__ == "__main__":
