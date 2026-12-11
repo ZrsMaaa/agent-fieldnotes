@@ -55,7 +55,10 @@ def _completed_report_cents(task: pb.Task, expected_task_id: str) -> list[int]:
         raise ValueError("The returned task ID differs from the requested task ID.")
     if task.status.state != pb.TaskState.TASK_STATE_COMPLETED:
         raise ValueError("The expense task has not completed.")
-    return _report_cents(task)
+    rows = _report_cents(task)
+    if len(rows) != len(EXPENSE_CENTS):
+        raise ValueError(f"Expected {len(EXPENSE_CENTS)} expense rows in the completed report.")
+    return rows
 
 
 def _decision(total_cents: int, limit_cents: int) -> str:

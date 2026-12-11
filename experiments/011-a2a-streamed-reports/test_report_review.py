@@ -38,6 +38,7 @@ class CompletedTaskReviewTests(unittest.TestCase):
                 )
 
     def test_refuses_a_decision_for_an_incomplete_failed_or_unrelated_task(self):
+        rows = ("1000", "2000", "2000", "500")
         for state in (
             pb.TaskState.TASK_STATE_WORKING,
             pb.TaskState.TASK_STATE_FAILED,
@@ -45,7 +46,7 @@ class CompletedTaskReviewTests(unittest.TestCase):
         ):
             with self.subTest(state=state):
                 result = review_task(
-                    expense_task("500", state=state),
+                    expense_task(*rows, state=state),
                     expected_task_id="task-42",
                     limit_cents=5800,
                 )
@@ -53,27 +54,47 @@ class CompletedTaskReviewTests(unittest.TestCase):
                     (result.total_cents, result.decision), (None, "unavailable")
                 )
         result = review_task(
-            expense_task("500"), expected_task_id="a-different-task", limit_cents=5800
+            expense_task(*rows), expected_task_id="a-different-task", limit_cents=5800
         )
         self.assertEqual((result.total_cents, result.decision), (None, "unavailable"))
 
     def test_a_missing_ambiguous_or_malformed_report_does_not_approve_zero(self):
         missing = expense_task()
         missing.ClearField("artifacts")
-        multiple = expense_task("1000")
-        multiple.artifacts.add(artifact_id="expenses", parts=[pb.Part(text="2000")])
+        multiple = expense_task("1000", "2000", "2000", "500")
+        multiple.artifacts.append(multiple.artifacts[0])
         for task in [
             missing,
             multiple,
             expense_task(),
-            expense_task("1000", "20.00"),
-            expense_task("-2000"),
+            expense_task("1000", "20.00", "2000", "500"),
+            expense_task("1000", "-2000", "2000", "500"),
         ]:
             with self.subTest(task=task):
                 result = review_task(task, expected_task_id="task-42", limit_cents=5800)
                 self.assertEqual(
                     (result.total_cents, result.decision), (None, "unavailable")
                 )
+
+    def test_completed_report_requires_all_four_expenses(self):
+        for rows in [
+            ("1000", "2000", "500"),
+            ("1000", "2000", "2000", "2000", "500"),
+        ]:
+            with self.subTest(rows=rows):
+                result = review_task(
+                    expense_task(*rows), expected_task_id="task-42", limit_cents=5000
+                )
+                self.assertEqual(
+                    (result.total_cents, result.decision), (None, "unavailable")
+                )
+
+        result = review_task(
+            expense_task("100", "200", "200", "50"),
+            expected_task_id="task-42",
+            limit_cents=5000,
+        )
+        self.assertEqual((result.total_cents, result.decision), (550, "within_limit"))
 
 
 class SubscriptionReviewTests(unittest.IsolatedAsyncioTestCase):
