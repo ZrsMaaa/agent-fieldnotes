@@ -1,0 +1,6 @@
+[
+  {"id":"apple-q2-day-before-release","issuer":"AAPL","concept":"Total net sales","unit":"USD million","start":"2023-12-31","end":"2024-03-30","as_of":"2024-05-01","expected_value":null,"expected_accession":null,"basis":"Only Q1 has been published in this source set; its end does not match."},
+  {"id":"apple-q2-at-publication","issuer":"AAPL","concept":"Total net sales","unit":"USD million","start":"2023-12-31","end":"2024-03-30","as_of":"2024-05-02","expected_value":"90753","expected_accession":"apple-fy2024-q2-earnings-release","basis":"Three months ended March 30, 2024, first numeric column of the Q2 release."},
+  {"id":"apple-h1-at-publication","issuer":"AAPL","concept":"Total net sales","unit":"USD million","start":"2023-10-01","end":"2024-03-30","as_of":"2024-05-02","expected_value":"210328","expected_accession":"apple-fy2024-q2-earnings-release","basis":"Six months ended March 30, 2024, third numeric column of the Q2 release."},
+  {"id":"apple-q1-control","issuer":"AAPL","concept":"Total net sales","unit":"USD million","start":"2023-10-01","end":"2023-12-30","as_of":"2024-02-01","expected_value":"119575","expected_accession":"apple-fy2024-q1-earnings-release","basis":"Three months ended December 30, 2023, first numeric column of the Q1 release."}
+]

@@ -1,0 +1,55 @@
+{
+  "cik": "0001997711",
+  "entityName": "Logistic Properties of the Americas",
+  "facts": {
+    "ifrs-full": {
+      "OtherCurrentAssets": {
+        "label": null,
+        "description": null,
+        "units": {
+          "USD": [
+            {
+              "end": "2022-12-31",
+              "val": 1708313,
+              "accn": "0001493152-24-016772",
+              "fy": 2023,
+              "fp": "FY",
+              "form": "20-F",
+              "filed": "2024-04-26",
+              "frame": "CY2022Q4I"
+            },
+            {
+              "end": "2023-12-31",
+              "val": 3443518,
+              "accn": "0001493152-24-016772",
+              "fy": 2023,
+              "fp": "FY",
+              "form": "20-F",
+              "filed": "2024-04-26"
+            },
+            {
+              "end": "2023-12-31",
+              "val": 2791593,
+              "accn": "0001997711-25-000030",
+              "fy": 2024,
+              "fp": "FY",
+              "form": "20-F",
+              "filed": "2025-04-02",
+              "frame": "CY2023Q4I"
+            },
+            {
+              "end": "2024-12-31",
+              "val": 2769109,
+              "accn": "0001997711-25-000030",
+              "fy": 2024,
+              "fp": "FY",
+              "form": "20-F",
+              "filed": "2025-04-02",
+              "frame": "CY2024Q4I"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

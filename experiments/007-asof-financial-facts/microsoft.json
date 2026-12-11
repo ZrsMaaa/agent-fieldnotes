@@ -1,0 +1,28 @@
+[
+  {
+    "report_edition": 2017,
+    "period": "2016-07-01/2017-06-30",
+    "unit": "USD million",
+    "source_url": "https://www.microsoft.com/investor/reports/ar17/index.html",
+    "html_sha256": "59103b8e7b23f0549b282c6d16572afc95ce5705352f0361de8e1983c4d09ce0",
+    "income_statement": 89950,
+    "note": {
+      "As Reported": 89950,
+      "New Revenue Standard Adjustment": 6621,
+      "As Adjusted": 96571
+    }
+  },
+  {
+    "report_edition": 2018,
+    "period": "2016-07-01/2017-06-30",
+    "unit": "USD million",
+    "source_url": "https://www.microsoft.com/investor/reports/ar18/index.html",
+    "html_sha256": "f87bdac0d22dbe6118b27b71336828c4c65d3ee943ae90b26ce4be9bc58d3065",
+    "income_statement": 96571,
+    "note": {
+      "As Previously Reported": 89950,
+      "New Revenue Standard Adjustment": 6621,
+      "As Restated": 96571
+    }
+  }
+]

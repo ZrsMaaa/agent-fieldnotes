@@ -1,0 +1,50 @@
+[
+  {
+    "issuer": "AAPL",
+    "concept": "Total net sales",
+    "unit": "USD million",
+    "start": "2023-10-01",
+    "end": "2023-12-30",
+    "filed": "2024-02-01",
+    "accession": "apple-fy2024-q1-earnings-release",
+    "form": "Issuer earnings release",
+    "value": "119575",
+    "period": "Q1",
+    "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q1/FY24_Q1_Consolidated_Financial_Statements.pdf#page=1",
+    "announcement_url": "https://www.apple.com/newsroom/2024/02/apple-reports-first-quarter-results/",
+    "source_sha256": "791a29ecc3f7f40936ff71f724fa1d912ee2d7589de1d10790de09e003c3f812",
+    "source_locator": "Physical page 1, Total net sales (1), numeric column 1 from left"
+  },
+  {
+    "issuer": "AAPL",
+    "concept": "Total net sales",
+    "unit": "USD million",
+    "start": "2023-12-31",
+    "end": "2024-03-30",
+    "filed": "2024-05-02",
+    "accession": "apple-fy2024-q2-earnings-release",
+    "form": "Issuer earnings release",
+    "value": "90753",
+    "period": "Q2",
+    "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q2/FY24_Q2_Consolidated_Financial_Statements.pdf#page=1",
+    "announcement_url": "https://www.apple.com/newsroom/2024/05/apple-reports-second-quarter-results/",
+    "source_sha256": "19fe6ef8359aa55b7f0609dbbc772f1d4a572b045cd2510413cfcb7384cbd21e",
+    "source_locator": "Physical page 1, Total net sales (1), numeric column 1 from left"
+  },
+  {
+    "issuer": "AAPL",
+    "concept": "Total net sales",
+    "unit": "USD million",
+    "start": "2023-10-01",
+    "end": "2024-03-30",
+    "filed": "2024-05-02",
+    "accession": "apple-fy2024-q2-earnings-release",
+    "form": "Issuer earnings release",
+    "value": "210328",
+    "period": "H1",
+    "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q2/FY24_Q2_Consolidated_Financial_Statements.pdf#page=1",
+    "announcement_url": "https://www.apple.com/newsroom/2024/05/apple-reports-second-quarter-results/",
+    "source_sha256": "19fe6ef8359aa55b7f0609dbbc772f1d4a572b045cd2510413cfcb7384cbd21e",
+    "source_locator": "Physical page 1, Total net sales (1), numeric column 3 from left"
+  }
+]

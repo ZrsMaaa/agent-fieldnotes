@@ -1,0 +1,6 @@
+[
+  {"id":"ibm-2020-before-first-sampled-10k","issuer":"IBM","concept":"total_revenue","unit":"USD","start":"2020-01-01","end":"2020-12-31","as_of":"2021-02-22","expected_value":null,"expected_accession":null},
+  {"id":"ibm-2020-original","issuer":"IBM","concept":"total_revenue","unit":"USD","start":"2020-01-01","end":"2020-12-31","as_of":"2021-02-23","expected_value":"73620000000","expected_accession":"0001558370-21-001489"},
+  {"id":"ibm-2020-before-second-sampled-10k","issuer":"IBM","concept":"total_revenue","unit":"USD","start":"2020-01-01","end":"2020-12-31","as_of":"2022-02-21","expected_value":"73620000000","expected_accession":"0001558370-21-001489"},
+  {"id":"ibm-2020-recast","issuer":"IBM","concept":"total_revenue","unit":"USD","start":"2020-01-01","end":"2020-12-31","as_of":"2022-02-22","expected_value":"55179000000","expected_accession":"0001558370-22-001584"}
+]

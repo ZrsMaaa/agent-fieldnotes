@@ -1,0 +1,67 @@
+name: As-of financial facts
+on:
+  push:
+    paths:
+      - "experiments/007-asof-financial-facts/**"
+      - ".github/workflows/asof-facts.yml"
+  pull_request:
+    paths:
+      - "experiments/007-asof-financial-facts/**"
+      - ".github/workflows/asof-facts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: experiments/007-asof-financial-facts
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run selection and disclosure-role tests
+        run: python -m unittest discover -v
+      - name: Replay the dated issuer facts
+        run: python replay.py
+      - name: Replay same-edition accounting roles
+        run: python role_replay.py
+
+  edgartools:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: experiments/007-asof-financial-facts/edgartools
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Install released edgartools
+        run: python -m pip install edgartools==6.6.0
+      - name: Download the four pinned company facts snapshots
+        env:
+          FIXTURE_BASE_URL: https://raw.githubusercontent.com/dgunning/edgartools/2127f351dbe4fba2d23ed405d7f3388c1f8a08d8/tests/fixtures/entity
+        run: |
+          for ticker in elf lpa ma snow; do
+            fixture="${ticker}_facts.json"
+            curl --fail --location --retry 3 --silent --show-error \
+              "$FIXTURE_BASE_URL/$fixture" --output "$RUNNER_TEMP/$fixture"
+          done
+      - name: Replay LPA filing revisions
+        run: python probe.py --upstream "$RUNNER_TEMP/lpa_facts.json"
+      - name: Replay Snowflake trailing revenue
+        run: python snow_ttm.py "$RUNNER_TEMP/snow_facts.json"
+      - name: Compare filing cutoffs with removing later filings
+        run: python cutoff_equivalence.py "$RUNNER_TEMP"
