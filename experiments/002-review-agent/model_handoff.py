@@ -2,9 +2,11 @@
 
 import argparse
 import asyncio
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
@@ -31,6 +33,7 @@ def canonical(obj):
 
 
 GATEWAY = "https://ai.semi-tech.com/v1/chat/completions"
+TASK = "apple-annual-sales"
 
 
 def completion_body(model, role, request):
@@ -117,9 +120,36 @@ def fixture(name):
     return json.loads((HERE.parent / "006-claim-check" / name).read_bytes())
 
 
+def create_trial_database(path):
+    """Expose the database only after the first draft is committed and all handles closed."""
+    with TemporaryDirectory(dir=path.parent, prefix=".handoff-") as directory:
+        staged = Path(directory) / "review.sqlite"
+        store = ReviewStore(staged)
+        store.start(TASK, fixture("annual-question.json"))
+        store.submit(TASK, 0, fixture("correct-year.json"))
+        # Neither operation replaces a file created by a competing starter.
+        if os.name == "nt":
+            os.rename(staged, path)
+        else:
+            os.link(staged, path)
+
+
+def open_trial_database(path):
+    """Recognize the stored task before ReviewStore can initialize or migrate a database."""
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            target = db.execute("SELECT target FROM tasks WHERE id = ?", (TASK,)).fetchone()
+            db.execute("SELECT task_id, revision, candidate, decision FROM revisions LIMIT 0")
+        if target is not None and json.loads(target[0]) == fixture("annual-question.json"):
+            return ReviewStore(path)
+    except (sqlite3.DatabaseError, ValueError, TypeError) as error:
+        raise ValueError(f"Cannot resume this review database: {error}") from error
+    raise ValueError("The database does not contain the Apple annual-sales trial")
+
+
 async def trial(db, call, *, model=None, provider=GATEWAY):
     target, table = fixture("annual-question.json"), fixture("apple.json")
-    task = "apple-annual-sales"
+    task = TASK
     db.start(task, target)
     decisions = []
 
@@ -147,6 +177,30 @@ async def trial(db, call, *, model=None, provider=GATEWAY):
     return {"decisions": decisions, "final": db.result(task)}
 
 
+async def resume_trial(store, call, model, retry_attempt):
+    table = fixture("apple.json")
+    pending = store.pending(TASK)
+    if pending is None and store.result(TASK)["revision"] == 0:
+        # Older databases could expose a task before its first draft was written.
+        pending = store.submit(TASK, 0, fixture("correct-year.json"))
+    if pending and pending["revision"] == 1 and pending["candidate"] == fixture("correct-year.json"):
+        # The initial review would be stale once this planned replacement exists.
+        pending = store.submit(TASK, 1, fixture("quarter-answer.json"))
+    if pending and pending["revision"] == 2 and pending["candidate"] == fixture("quarter-answer.json"):
+        apply_review(store, table, await review_ticket(pending, table, call))
+        pending = None
+
+    returned = store.revision_request(TASK)
+    if returned is not None:
+        pending = await revise_returned(store, TASK, returned["ticket"]["revision"], table, call,
+                                        model=model, retry_attempt=retry_attempt)
+        if pending is None:
+            raise RuntimeError("A worker still owns this revision, or another worker has already advanced it")
+    if pending is not None:
+        apply_review(store, table, await review_ticket(pending, table, call))
+    return store.result(TASK)
+
+
 async def run(args):
     if args.resume and (args.database is None or not args.live):
         raise ValueError("--resume requires --database and --live")
@@ -163,9 +217,7 @@ async def run(args):
         if database is not None:
             if database.resolve() == args.record.resolve():
                 raise ValueError("Choose different paths for the database and the JSON record")
-            # Two initial runs must never start independent trials in the same database.
-            with database.open("xb"):
-                pass
+            create_trial_database(database)
             if args.live:
                 print(f"Review database: {database}", file=sys.stderr, flush=True)
     if args.live:
@@ -184,20 +236,7 @@ async def run(args):
             return item["answer"]
 
     if args.resume:
-        store = ReviewStore(args.database)
-        task = "apple-annual-sales"
-        table = fixture("apple.json")
-        returned = store.revision_request(task)
-        if returned is not None:
-            ticket = await revise_returned(store, task, returned["ticket"]["revision"], table, call,
-                                           model=args.model, retry_attempt=args.retry_attempt)
-            if ticket is None:
-                raise RuntimeError("A worker still owns this revision, or another worker has already advanced it")
-        else:
-            ticket = store.pending(task)
-        if ticket is not None:
-            apply_review(store, table, await review_ticket(ticket, table, call))
-        result = store.result(task)
+        result = await resume_trial(open_trial_database(args.database), call, args.model, args.retry_attempt)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if result["status"] != "published":
             raise SystemExit("The recovered attempt ended without a published answer")
