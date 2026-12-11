@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 import time
 import unittest
+from unittest.mock import patch
 
 from model_handoff import revise_returned
 from review_store import ReviewStore
@@ -112,10 +113,25 @@ class SlowRevisionTests(unittest.TestCase):
                                           ttl_seconds=1, timeout_seconds=1.5)
                 self.assertFalse(finished.is_set())
                 other = ReviewStore(self.path)
-                next_ticket = await revise_returned(other, "apple", 1, {}, replacement)
+                # asyncio's monotonic timeout and the persisted wall-clock
+                # deadline can fall on different Windows timer ticks.
+                async with asyncio.timeout(0.5):
+                    while (next_ticket := await revise_returned(other, "apple", 1, {}, replacement)) is None:
+                        await asyncio.sleep(0.01)
                 self.assertEqual(other.decide(next_ticket, "accept"), "published")
             finally:
                 release.set()
         asyncio.run(run())
         self.assertTrue(finished.is_set())
         self.assertEqual(self.store.result("apple")["published"], {"from": "replacement"})
+
+    def test_persisted_deadline_can_arrive_before_the_loop_timeout(self):
+        with patch("revision_worker.time.time_ns", return_value=0) as wall_clock:
+            async def pending(role, payload):
+                wall_clock.return_value = 1_000_000_000
+                await asyncio.Event().wait()
+
+            with self.assertRaises(TimeoutError):
+                asyncio.run(revise_returned(self.store, "apple", 1, {}, pending,
+                                            ttl_seconds=0.1, timeout_seconds=1))
+            self.assertIsNotNone(self.store.claim_revision("apple", 1))
