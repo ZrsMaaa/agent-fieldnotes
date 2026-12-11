@@ -7,7 +7,7 @@ import time
 
 
 # A model using asyncio.to_thread can occupy every default executor worker.
-# Keep short claim transactions schedulable while those network calls are pending.
+# Keep short store transactions schedulable while those network calls are pending.
 _store_threads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="revision-store")
 _finishing_calls = set()
 
@@ -16,19 +16,30 @@ def _store_call(method, *args, **kwargs):
     return asyncio.get_running_loop().run_in_executor(_store_threads, partial(method, *args, **kwargs))
 
 
+async def finish_store_write(method, *args):
+    """Keep a dispatched write queued even if its caller stops waiting."""
+    write = _store_call(method, *args)
+    try:
+        return await asyncio.shield(write)
+    except asyncio.CancelledError:
+        write.add_done_callback(_finished_after_cancel)
+        raise
+
+
 def _finished_after_cancel(call):
     _finishing_calls.discard(call)
     if not call.cancelled():
         error = call.exception()
         if error is not None:
             call.get_loop().call_exception_handler({
-                "message": "Revision generation failed after the worker stopped waiting",
+                "message": "Revision operation failed after the worker stopped waiting",
                 "exception": error,
                 "task": call,
             })
 
 
-async def run_revision(store, task_id, expected_revision, generate, *, ttl_seconds=120, timeout_seconds=300):
+async def run_revision(store, task_id, expected_revision, generate, *, ttl_seconds=120, timeout_seconds=300,
+                       prepare=None):
     """Return a ticket on submit, or None if acquisition or renewal fails to secure the claim.
 
     The budget covers acquiring the claim, waiting for generation and submitting.
@@ -39,6 +50,8 @@ async def run_revision(store, task_id, expected_revision, generate, *, ttl_secon
     may have committed and can be replayed using the same candidate.
     """
     claim = partial(store.claim_revision, task_id, expected_revision)
+    if prepare is not None:
+        claim = partial(claim, prepare=prepare)
     return await _run_claim(store, claim, generate, ttl_seconds, timeout_seconds)
 
 
