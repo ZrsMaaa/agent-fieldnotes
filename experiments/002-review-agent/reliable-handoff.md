@@ -54,8 +54,13 @@ store.decide(ticket, "revise", feedback="引用的是第四季度，请改用全
 # 取数员可以在另一个进程运行，revise 是应用自己的修订函数。
 for job in store.revision_page(limit=100):
     draft = job["ticket"]
-    candidate = revise(draft["target"], draft["candidate"], job["feedback"])
-    store.submit(draft["task_id"], draft["revision"], candidate)
+    task, version = draft["task_id"], draft["revision"]
+    claim = store.claim_revision(task, version, ttl_seconds=120)
+    if claim is None:
+        continue
+    draft = claim["ticket"]
+    candidate = revise(draft["target"], draft["candidate"], claim["feedback"])
+    store.submit(task, version, candidate, claim_token=claim["token"])
 ```
 
 新稿提交后，任务从返工队列转入待审队列。意见可以是模型给出的文本，也可以是规则复核员返回的字段列表。两个复核员同时退回同一稿时，首个提交成功的意见会保留，另一份不同意见得到 `conflict`。旧库升级时会保留历史退稿，未记录过的理由返回 `None`。[存储与分页接口](review_store.py)
@@ -72,13 +77,19 @@ python -m unittest -v test_review_store.ReviewStoreTests.test_new_researcher_can
 
 在本目录运行 `python worker_recovery.py`。实验创建 12 个合成任务，每个任务有自己的发行人和原表单元格标识。第一个取数进程提交 3 份修订后立即退出。两个新进程只拿到同一个数据库的位置，分别每页读取 2 项。为复现竞争，程序让两者都读完剩下的 9 份退稿，再允许写入。[并发恢复实验](worker_recovery.py)
 
-| 在这个调度中观察什么 | 应当看到什么 |
-| --- | --- |
-| 两个取数员为同一任务交不同候选 | 对 9 个任务，各有一个提交成功，另一个收到冲突。成功方重投同一候选时取得原票。 |
-| 两个复核员各自批准全部 12 份新稿 | 24 次送达得到 12 次发布和 12 次重复回执。逐项检查最终答案都属于自己的任务，且版本号都是 2。 |
-| 生成候选的工作量 | 12 个任务实际生成了 21 份候选。数据库保护了最终稿，但同时领取任务的两个取数员仍会各做一遍返工。 |
+| 实测项目 | 直接生成后提交 | 领取当前版本后生成 |
+| --- | --- | --- |
+| 候选生成函数的实际调用次数 | 21 | 12 |
+| 两个取数员同时发现的 9 份退稿 | 9 份提交成功，另 9 次提交冲突 | 9 份提交成功，另 9 次在生成前跳过 |
+| 24 次批准送达 | 12 次发布，12 次重复回执 | 12 次发布，12 次重复回执 |
 
-这项实验只运行本地函数。重复生成在这里可以计数，线上模型费用和延迟需要单独测量。
+两组各自使用新建的数据库，逐项核对最终版本、发行人、期间和出处。领取组把 SQLite 写事务放在模型调用之前，短事务只登记当前版本的令牌和截止时间。持有者在事务外生成候选，提交时再核对令牌。
+
+升级时，旧进程可能仍在运行。数据库会拒绝旧客户端直接向已领取的版本追加新稿。其他尚未领取的任务仍可按原接口提交。
+
+**进程拿了任务就退出怎么办？** 领取默认有效 120 秒。到期后，下一次扫描可以重新领取。旧进程随后送来的新稿会被拒绝。已经成功提交但丢失回执的进程，可以重投相同候选取回原票。过期只影响后续提交，已经发出的模型请求仍可能运行；任务超时重算时仍会产生额外调用。这里的 21 和 12 是指定调度下的本地生成次数，线上费用和延迟需要另行测量。[中断与接手测试](test_revision_claim.py)
+
+我们还用苹果财报退稿做了一次在线抽查。两个取数员通过独立数据库连接尝试修订同一版本，首个取数员收到一次 `gpt-6.1-sol-fast` 回复，另一个在调用前跳过。模型改引全年单元格 `net-sales-3`，ClaimCheck 核对通过，数据库发布第 2 版。离线回归测试会在第一个模型调用尚未返回时启动第二个取数员，可以复验同样的竞争时序。[模型入口测试](test_model_handoff.py)
 
 ## 24 个情形的分母
 

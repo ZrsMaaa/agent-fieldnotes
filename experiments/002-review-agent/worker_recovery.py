@@ -1,4 +1,4 @@
-"""Race independent researchers and reviewers over twelve synthetic filings, offline."""
+"""Compare generating before and after claiming a returned draft, using the same twelve tasks."""
 
 from collections import Counter
 import json
@@ -39,21 +39,27 @@ def seed(store):
     return expected
 
 
-def repair(job, writer):
+def repair(job, writer, calls):
+    with calls.get_lock():
+        calls.value += 1
     ticket = job["ticket"]
     return {**ticket["target"], "source": ticket["candidate"]["source"], "cell": job["feedback"]["cell"],
             "writer": writer}
 
 
-def interrupted(db):
+def interrupted(db, use_claims, calls):
     store = ReviewStore(db)
     for job in read_all(store.revision_page)[:3]:
         ticket = job["ticket"]
-        store.submit(ticket["task_id"], ticket["revision"], repair(job, "interrupted"))
+        task, revision = ticket["task_id"], ticket["revision"]
+        if use_claims:
+            job = store.claim_revision(task, revision)
+            check(job is not None, f"{task}: could not claim an unclaimed draft")
+        store.submit(task, revision, repair(job, "interrupted", calls), claim_token=job.get("token"))
     os._exit(23)  # No receipts or task IDs are dispatched.
 
 
-def researcher(db, name, barrier, results):
+def researcher(db, name, barrier, results, use_claims, calls):
     store = ReviewStore(db)
     jobs = read_all(store.revision_page)
     barrier.wait(timeout=30)
@@ -62,16 +68,23 @@ def researcher(db, name, barrier, results):
     for job in jobs:
         ticket = job["ticket"]
         task, revision = ticket["task_id"], ticket["revision"]
-        candidate = repair(job, name)
+        if use_claims:
+            job = store.claim_revision(task, revision)
+            if job is None:
+                outcomes[task] = "skipped_before_generation"
+                continue
+        candidate = repair(job, name, calls)
+        token = job.get("token")
         try:
-            receipt = store.submit(task, revision, candidate)
+            receipt = store.submit(task, revision, candidate, claim_token=token)
         except ValueError:
             winner = store.pending(task)
             check(winner and winner["revision"] == revision + 1 and winner["candidate"] != candidate,
                   f"{task}: no competing candidate after rejected submission")
             outcomes[task] = "conflict"
         else:
-            check(store.submit(task, revision, candidate) == receipt, f"{task}: lost receipt on retry")
+            check(store.submit(task, revision, candidate, claim_token=token) == receipt,
+                  f"{task}: lost receipt on retry")
             retries += 1
             outcomes[task] = "submitted"
     results.put((outcomes, retries))
@@ -100,10 +113,10 @@ def run_workers(ctx, fn, args, expected_exit):
                 worker.join(5)
 
 
-def run_pair(ctx, db, fn, expected_ids, expected_outcomes):
+def run_pair(ctx, db, fn, expected_ids, expected_outcomes, *worker_args):
     barrier, results = ctx.Barrier(2), ctx.Queue()
     try:
-        run_workers(ctx, fn, [(db, name, barrier, results) for name in ("left", "right")], 0)
+        run_workers(ctx, fn, [(db, name, barrier, results, *worker_args) for name in ("left", "right")], 0)
         first, second = (results.get(timeout=10) for _ in range(2))
     finally:
         results.close()
@@ -117,15 +130,17 @@ def run_pair(ctx, db, fn, expected_ids, expected_outcomes):
     return totals, first[1] + second[1]
 
 
-def replay(db):
+def replay(db, *, use_claims):
     ctx = multiprocessing.get_context("spawn")
     store = ReviewStore(db)
     expected = seed(store)
-    run_workers(ctx, interrupted, [(db,)], 23)
+    calls = ctx.Value("i", 0)
+    run_workers(ctx, interrupted, [(db, use_claims, calls)], 23)
     recovered = {t["task_id"] for t in read_all(store.pending_page)}
     check(len(recovered) == 3, "lost a submission after process exit")
     remaining = expected.keys() - recovered
-    submissions, retries = run_pair(ctx, db, researcher, remaining, ["conflict", "submitted"])
+    competing = "skipped_before_generation" if use_claims else "conflict"
+    submissions, retries = run_pair(ctx, db, researcher, remaining, [competing, "submitted"], use_claims, calls)
     approvals, _ = run_pair(ctx, db, reviewer, expected.keys(), ["duplicate", "published"])
 
     writers = Counter()
@@ -138,12 +153,15 @@ def replay(db):
         check(candidate == {**correct, "writer": writer}, f"{task}: wrong period, source, issuer or cell")
         writers[writer] += 1
     check(not store.pending_page() and not store.revision_page(), "outstanding work after publication")
+    expected_calls = len(expected) if use_claims else len(expected) + len(remaining)
+    check(calls.value == expected_calls, f"expected {expected_calls} candidate generations, observed {calls.value}")
     return {"synthetic_tasks_verified": sum(writers.values()), "submissions_recovered_after_exit": len(recovered),
-            "distinct_candidates_computed": len(recovered) + submissions.total(),
-            "competing_submissions": submissions, "identical_submission_retries": retries,
+            "candidate_generations": calls.value, "researcher_outcomes": submissions, "identical_submission_retries": retries,
             "approval_deliveries": approvals.total(), "approval_outcomes": approvals, "winners": writers}
 
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        print(json.dumps(replay(Path(directory) / "reviews.sqlite"), indent=2, sort_keys=True))
+        results = {mode: replay(Path(directory) / f"{mode}.sqlite", use_claims=use_claims)
+                   for mode, use_claims in [("unclaimed", False), ("claimed", True)]}
+        print(json.dumps(results, indent=2, sort_keys=True))

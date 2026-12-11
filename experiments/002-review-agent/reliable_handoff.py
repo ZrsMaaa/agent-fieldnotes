@@ -91,13 +91,13 @@ async def correct_period(store, researcher):
     without_feedback = await ask(researcher, {"draft": draft, "feedback": [], "target": target, "evidence": evidence})
     require(verify(evidence, without_feedback, target)["mismatches"], ["target.period"])
     researcher_db = ReviewStore(store.path)
-    job = researcher_db.revision_request(task)
+    job = researcher_db.claim_revision(task, first["revision"])
     if job is None:
-        raise RuntimeError(f"No revision request is pending for {task}")
+        raise RuntimeError(f"No revision is available to claim for {task}")
     returned = job["ticket"]
     revision = await ask(researcher, {"draft": returned["candidate"], "feedback": job["feedback"],
                                       "target": returned["target"], "evidence": evidence})
-    second = researcher_db.submit(returned["task_id"], returned["revision"], revision)
+    second = researcher_db.submit(returned["task_id"], returned["revision"], revision, claim_token=job["token"])
     second_result = apply_verdict(store, await ask(reviewer, second))
     published = store.result(task)["published"]
     require(second_result["effect"], "published")

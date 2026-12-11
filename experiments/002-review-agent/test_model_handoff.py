@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from model_handoff import trial
+from model_handoff import revise_returned, trial
 from review_store import ReviewStore
 
 
@@ -29,6 +30,69 @@ class ModelHandoffTests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(trial(self.store, replay)), self.record["result"])
         self.assertEqual(self.store.revision_page(), [{"ticket": ticket, "feedback": "Use Q2"}])
+
+    def start_returned_model_draft(self):
+        recorded, = [call for call in self.record["calls"] if call["role"] == "researcher"]
+        request = recorded["request"]
+        self.store.start("apple", request["target"])
+        first = self.store.submit("apple", 0, request["previous"])
+        self.store.decide(first, "revise", feedback=request["feedback"])
+        return recorded
+
+    def test_two_workers_send_one_research_request_while_the_first_is_in_flight(self):
+        recorded = self.start_returned_model_draft()
+        request = recorded["request"]
+        attempted = []
+
+        async def race():
+            started, finish = asyncio.Event(), asyncio.Event()
+
+            async def replay(role, payload):
+                attempted.append((role, payload))
+                started.set()
+                await finish.wait()
+                return recorded["answer"]
+
+            winner = asyncio.create_task(revise_returned(self.store, "apple", 1, request["table"], replay))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                other = ReviewStore(self.store.path)
+                skipped = await asyncio.wait_for(
+                    revise_returned(other, "apple", 1, request["table"], replay), timeout=5)
+                self.assertIsNone(skipped)
+                self.assertEqual(other.result("apple")["revision"], 1)
+            finally:
+                finish.set()
+                ticket = await winner
+            return ticket
+
+        ticket = asyncio.run(race())
+        self.assertEqual(attempted, [("researcher", request)])
+        self.assertEqual(ticket["revision"], 2)
+        self.assertEqual(ticket["candidate"], recorded["answer"])
+        self.assertEqual(self.store.pending_page(), [ticket])
+
+    def test_failed_model_request_keeps_the_returned_draft_for_takeover(self):
+        recorded = self.start_returned_model_draft()
+        request = recorded["request"]
+
+        async def unavailable(role, payload):
+            self.assertEqual((role, payload), ("researcher", request))
+            raise TimeoutError("model unavailable")
+
+        async def replay(role, payload):
+            self.assertEqual((role, payload), ("researcher", request))
+            return recorded["answer"]
+
+        with patch("review_store.time.time_ns", return_value=0):
+            with self.assertRaises(TimeoutError):
+                asyncio.run(revise_returned(self.store, "apple", 1, request["table"], unavailable, ttl_seconds=1))
+        self.assertEqual(self.store.result("apple")["revision"], 1)
+        self.assertEqual(self.store.revision_request("apple")["feedback"], request["feedback"])
+        with patch("review_store.time.time_ns", return_value=1_000_000_000):
+            ticket = asyncio.run(revise_returned(ReviewStore(self.store.path), "apple", 1, request["table"], replay))
+        self.assertEqual(ticket["candidate"], recorded["answer"])
+        self.assertEqual(self.store.pending_page(), [ticket])
 
     def test_evidence_override_gives_the_researcher_the_reason(self):
         async def approve_every_claim(role, request):
