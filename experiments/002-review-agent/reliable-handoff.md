@@ -28,6 +28,27 @@ python -m unittest discover -v
 
 这里的“发布”是把审定稿写入同一个本地 SQLite 数据库。交接双方是受信任的应用组件，使用摘要核对任务与内容。电子邮件、交易、远程消息等外部副作用有各自的交付语义。[黑盒测试](test_review_store.py)
 
+### 框架检查点重放与外部副作用
+
+复核员批准苹果 FY2024 全年营收 391.035 十亿美元后，还要把已审报告写入独立的归档库。实验为 LangGraph 检查点、审核状态和归档各用一个 SQLite 文件。我们分别在审核事务提交后、归档事务提交后让工作进程立即退出，此时当前节点都还未向图返回结果。新进程打开同一检查点，用相同的 `thread_id` 和 `invoke(None, config, durability="sync")` 继续。
+
+| 进程退出的位置 | 只在首次批准时追加归档 | 重投原批准，归档端按任务号和版本去重 |
+| --- | ---: | ---: |
+| 审核已经提交，归档尚未开始 | 恢复后 0 份 | 恢复后 1 份 |
+| 归档已经提交，节点尚未返回 | 恢复后 2 份 | 恢复后 1 份 |
+
+第一行重放审核节点，审核库认出相同回执并返回 `duplicate`。如果看到这个值就结束，原本还没写出的报告会漏掉。第二行重放归档节点，直接追加会写出第二份。修订后的路径保存原始审核票、决定和反馈，对重复的批准也投递原票。归档库用任务号和版本做唯一键，在同一事务内确认内容一致；相同键但内容不同会报错。过期批准、冲突决定和重复退稿都不能触发归档。[图和归档实现](checkpoint_handoff.py) · [边界测试](test_checkpoint_handoff.py)
+
+在本目录运行以下命令，每种组合都会创建独立的临时库、终止第一个工作进程，再用另一个进程恢复。`--json` 会打印中断时等待的节点、票据摘要和恢复前后的归档数。
+
+```shell
+python -m pip install -r requirements-langgraph.txt
+python checkpoint_recovery.py --json
+python -m unittest -v test_checkpoint_handoff
+```
+
+本实验使用 LangGraph 1.2.14 和 SQLite 检查点包 3.2.0，覆盖一个审核库对应一个支持幂等写入的归档库。同步检查点保证进入下一步前持久化图状态；邮件、支付及其他远程服务能否安全重试，还取决于接收端如何处理同一业务请求。这是上游文档明确描述的恢复行为。[实验脚本](checkpoint_recovery.py) · [LangGraph 重试与幂等](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#retry-boundaries-and-idempotency) · [检查点持久化模式](https://docs.langchain.com/oss/python/langgraph/checkpointers#durability-modes)
+
 ### 重启后发现待审草稿
 
 知道某个任务号时，用 `pending(task_id)` 取它的最新待审票。只剩下数据库文件时，调用 `pending_page()` 按任务号读取一批，每页默认最多 100 张。每项任务只会返回当前未决定的最新版本，历史稿即使没有回执也会被跳过。

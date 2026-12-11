@@ -51,3 +51,16 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest -v test_model_handoff.AG2HandoffTests
       - run: python reliable_handoff.py
+
+  langgraph:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements-langgraph.txt
+      - run: python -m unittest -v test_checkpoint_handoff
+      - run: python checkpoint_recovery.py
