@@ -28,7 +28,8 @@ def _finished_after_cancel(call):
             })
 
 
-async def run_revision(store, task_id, expected_revision, generate, *, ttl_seconds=120, timeout_seconds=300):
+async def run_revision(store, task_id, expected_revision, generate, *, ttl_seconds=120, timeout_seconds=300,
+                       prepare=None):
     """Return a ticket on submit, or None if acquisition or renewal fails to secure the claim.
 
     The budget covers acquiring the claim, waiting for generation and submitting.
@@ -39,6 +40,8 @@ async def run_revision(store, task_id, expected_revision, generate, *, ttl_secon
     may have committed and can be replayed using the same candidate.
     """
     claim = partial(store.claim_revision, task_id, expected_revision)
+    if prepare is not None:
+        claim = partial(claim, prepare=prepare)
     return await _run_claim(store, claim, generate, ttl_seconds, timeout_seconds)
 
 

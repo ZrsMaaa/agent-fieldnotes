@@ -247,7 +247,7 @@ class ReviewStore:
         return _revision_request(task_id, revision, target, candidate, feedback)
 
     def claim_revision(self, task_id, expected_revision, *, ttl_seconds=120, not_after_ns=None,
-                       include_expiry=False):
+                       include_expiry=False, prepare=None):
         """Claim the current returned draft, or return None if another worker owns it or it changed.
 
         Submit the replacement with the returned token before the deadline. After
@@ -255,6 +255,8 @@ class ReviewStore:
         revision_request does not acquire or extend the claim. not_after_ns sets
         an optional upper bound in Unix epoch nanoseconds. With include_expiry,
         the receipt includes the expires_at_ns written by this transaction.
+        An optional prepare(db, job) can record local dispatch state and enrich
+        the job before commit. Raising rolls back both the preparation and claim.
         """
         if not _nonnegative_sqlite_integer(expected_revision):
             raise ValueError("expected_revision must be a nonnegative SQLite integer")
@@ -263,7 +265,10 @@ class ReviewStore:
             row = None
             if revision == expected_revision and decision == "revise":
                 row = (task_id, revision, target, candidate, feedback)
-            return _claim_returned(db, row, ttl_seconds, not_after_ns, include_expiry)
+            job = _claim_returned(db, row, ttl_seconds, not_after_ns, include_expiry)
+            if job is not None and prepare is not None:
+                prepare(db, job)
+            return job
 
     def claim_next_revision(self, *, eligible_targets=None, ttl_seconds=120, not_after_ns=None,
                             include_expiry=False):

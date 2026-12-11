@@ -1,0 +1,145 @@
+{
+  "source_sha256": {
+    "experiments/002-review-agent/model_handoff.py": "61db58f24b0a8cf3a5cdea3161a3690ad84217ee53082d19f6294cc9dba7777a",
+    "experiments/002-review-agent/review_store.py": "25a317f3977d77428cc21fe10df7caef57ffb7fdc282fc07de5ad8a84d46e1e6",
+    "experiments/002-review-agent/revision_worker.py": "4bf612dbc431c6cb693328ec88fb13ffe72117998d1c4a18e2013cd865f611c1",
+    "experiments/002-review-agent/model_call_journal.py": "46435296f5bead610f9ae22b93929c885b64632b24d634f40542f6c7421f8a44",
+    "claimcheck/__init__.py": "a3e6db64dd97612c38fb418507b32c8b9cceaf6a8c740f164941e4c5bf754608"
+  },
+  "configured_provider": "Semi Tech",
+  "input": {
+    "model": "gpt-6.1-sol-fast",
+    "role": "researcher",
+    "public_request": {
+      "feedback": "Use FY2024 annual sales and the matching annual source cell.",
+      "previous": {
+        "amount": "94.930",
+        "citation": {
+          "cell_id": "net-sales-1",
+          "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1"
+        },
+        "fiscal_year": 2024,
+        "issuer": "AAPL",
+        "metric": "revenue",
+        "period": "Q4",
+        "unit": "USD billion"
+      },
+      "table": {
+        "cells": [
+          {
+            "amount": "94930",
+            "column_label": "Three Months Ended September 28, 2024",
+            "fiscal_year": 2024,
+            "id": "net-sales-1",
+            "issuer": "AAPL",
+            "metric": "revenue",
+            "period": "Q4",
+            "row_label": "Total net sales (1)",
+            "unit": "USD million"
+          },
+          {
+            "amount": "89498",
+            "column_label": "Three Months Ended September 30, 2023",
+            "fiscal_year": 2023,
+            "id": "net-sales-2",
+            "issuer": "AAPL",
+            "metric": "revenue",
+            "period": "Q4",
+            "row_label": "Total net sales (1)",
+            "unit": "USD million"
+          },
+          {
+            "amount": "391035",
+            "column_label": "Twelve Months Ended September 28, 2024",
+            "fiscal_year": 2024,
+            "id": "net-sales-3",
+            "issuer": "AAPL",
+            "metric": "revenue",
+            "period": "FY",
+            "row_label": "Total net sales (1)",
+            "unit": "USD million"
+          },
+          {
+            "amount": "383285",
+            "column_label": "Twelve Months Ended September 30, 2023",
+            "fiscal_year": 2023,
+            "id": "net-sales-4",
+            "issuer": "AAPL",
+            "metric": "revenue",
+            "period": "FY",
+            "row_label": "Total net sales (1)",
+            "unit": "USD million"
+          }
+        ],
+        "source_locator": "Page 1, Condensed Consolidated Statements of Operations",
+        "source_sha256": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c",
+        "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1"
+      },
+      "target": {
+        "fiscal_year": 2024,
+        "issuer": "AAPL",
+        "metric": "revenue",
+        "period": "FY"
+      }
+    }
+  },
+  "response": {
+    "model": "gpt-6.1-sol-fast",
+    "answer": {
+      "amount": "391.035",
+      "citation": {
+        "cell_id": "net-sales-3",
+        "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1"
+      },
+      "fiscal_year": 2024,
+      "issuer": "AAPL",
+      "metric": "revenue",
+      "period": "FY",
+      "unit": "USD billion"
+    },
+    "client_elapsed_seconds": 5.37
+  },
+  "first_worker_exit": 74,
+  "at_crash": {
+    "task_id": "apple-fy2024-sales",
+    "revision": 1,
+    "status": "revise",
+    "published": null
+  },
+  "saved_answer_equal_to_response": true,
+  "first_worker_client_calls": 1,
+  "recovery_client_calls": 0,
+  "claimcheck": {
+    "status": "verified",
+    "mismatches": [],
+    "evidence": {
+      "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1",
+      "id": "net-sales-3",
+      "issuer": "AAPL",
+      "metric": "revenue",
+      "fiscal_year": 2024,
+      "period": "FY",
+      "amount": "391035",
+      "unit": "USD million",
+      "row_label": "Total net sales (1)",
+      "column_label": "Twelve Months Ended September 28, 2024"
+    }
+  },
+  "final": {
+    "task_id": "apple-fy2024-sales",
+    "revision": 2,
+    "status": "published",
+    "published": {
+      "amount": "391.035",
+      "citation": {
+        "cell_id": "net-sales-3",
+        "source_url": "https://www.apple.com/newsroom/pdfs/fy2024-q4/FY24_Q4_Consolidated_Financial_Statements.pdf#page=1"
+      },
+      "fiscal_year": 2024,
+      "issuer": "AAPL",
+      "metric": "revenue",
+      "period": "FY",
+      "unit": "USD billion"
+    }
+  }
+}

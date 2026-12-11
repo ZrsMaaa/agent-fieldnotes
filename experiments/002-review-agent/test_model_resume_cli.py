@@ -1,0 +1,94 @@
+"""Exercise the live CLI's restart paths without contacting a model provider."""
+
+import asyncio
+from argparse import Namespace
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from model_call_journal import UncertainModelCall
+from model_handoff import fixture, run
+from review_store import ReviewStore
+
+
+class ModelResumeCliTests(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.database = directory / "review.sqlite"
+        self.task = "apple-annual-sales"
+        self.model = "test-model"
+        self.record = directory / "observation.json"
+        self.gateway = self.enterContext(patch("model_handoff.completion"))
+        self.approval = self.reply({"decision": "accept", "feedback": "OK"})
+
+    def reply(self, answer):
+        return {"model": self.model, "answer": answer}
+
+    def invoke(self, **options):
+        arguments = dict(live=True, resume=False, model=self.model, retry_attempt=None,
+                         database=self.database, record=self.record)
+        arguments.update(options)
+        with redirect_stdout(StringIO()) as output:
+            asyncio.run(run(Namespace(**arguments)))
+        return json.loads(output.getvalue())
+
+    def test_lost_researcher_response_requires_explicit_retry(self):
+        annual = fixture("correct-year.json")
+        self.gateway.side_effect = [self.approval, self.approval, ConnectionError("response lost"),
+                                    self.reply(annual), self.approval]
+        with patch("time.time_ns", return_value=0) as clock:
+            with self.assertRaises(ConnectionError):
+                self.invoke()
+            clock.return_value = 120_000_000_000
+            with self.assertRaises(UncertainModelCall) as pending:
+                self.invoke(resume=True)
+            self.assertEqual(self.gateway.call_count, 3)
+            recovered = self.invoke(resume=True, retry_attempt=pending.exception.attempt)
+            self.assertEqual((recovered["revision"], recovered["published"]), (3, annual))
+            self.assertEqual(self.invoke(resume=True), recovered)
+        roles = [call.args[1] for call in self.gateway.call_args_list]
+        self.assertEqual(roles, ["reviewer", "reviewer", "researcher", "researcher", "reviewer"])
+        self.assertEqual(self.gateway.call_args_list[2], self.gateway.call_args_list[3])
+
+    def test_pending_wrong_answer_goes_back_to_reviewer_without_new_research(self):
+        self.gateway.side_effect = [self.approval, self.approval, self.reply(fixture("quarter-answer.json")),
+                                    ConnectionError("reviewer unavailable"), self.approval]
+        with self.assertRaises(ConnectionError):
+            self.invoke()
+        store = ReviewStore(self.database)
+        self.assertEqual(store.pending(self.task)["revision"], 3)
+        with self.assertRaises(SystemExit):
+            self.invoke(resume=True)
+        self.assertEqual(self.gateway.call_count, 5)
+        self.assertEqual(self.gateway.call_args_list[-1], self.gateway.call_args_list[-2])
+        self.assertEqual(self.gateway.call_args.args[1], "reviewer")
+        self.assertIsNone(store.result(self.task)["published"])
+        self.assertIn("target.period", store.revision_request(self.task)["feedback"])
+
+    def test_offline_cli_replays_the_published_observation(self):
+        record = Path(__file__).with_name("model-handoff.json")
+        result = self.invoke(live=False, database=None, record=record)
+        self.assertEqual(result, json.loads(record.read_bytes())["result"])
+        self.gateway.assert_not_called()
+
+    def test_older_offline_record_without_model_metadata_still_replays(self):
+        record = json.loads(Path(__file__).with_name("model-handoff.json").read_bytes())
+        del record["requested_model"]
+        self.record.write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.invoke(live=False, database=None), record["result"])
+        self.gateway.assert_not_called()
+
+    def test_live_run_leaves_a_database_next_to_the_record_after_failure(self):
+        self.gateway.side_effect = ConnectionError("connection lost")
+        with self.assertRaises(ConnectionError):
+            self.invoke(database=None)
+        database = self.record.with_name(self.record.name + ".sqlite")
+        self.assertTrue(database.is_file())
+        self.assertFalse(self.record.exists())
+        with self.assertRaises(FileExistsError):
+            self.invoke(database=None)
+        self.assertIsNotNone(ReviewStore(database).pending(self.task))
