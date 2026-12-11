@@ -1,0 +1,159 @@
+"""Pair amount and period reviews for successive drafts in LlamaIndex Workflows."""
+
+import argparse
+import asyncio
+from collections.abc import Sequence
+from itertools import permutations
+import json
+from pathlib import Path
+import sys
+
+from workflows import Context, Workflow, step
+from workflows.events import Event, StartEvent, StopEvent
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from claimcheck import verify
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "006-claim-check"
+
+
+class Review(Event):
+    task_id: str
+    revision: int
+    passed: bool
+
+
+class AmountReview(Review):
+    pass
+
+
+class PeriodReview(Review):
+    pass
+
+
+class Boundary(Event):
+    finish: bool = False
+
+
+class BeginReviews(StartEvent):
+    initial: list[AmountReview | PeriodReview]
+
+
+def review_draft(task_id: str, revision: int, claim_file: str) -> tuple[AmountReview, PeriodReview]:
+    def fixture(name):
+        return json.loads((FIXTURES / name).read_bytes())
+
+    verdict = verify(fixture("apple.json"), fixture(claim_file), fixture("annual-question.json"))
+    resolved = verdict["evidence"] is not None
+    mismatches = verdict["mismatches"]
+    address = {"task_id": task_id, "revision": revision}
+    return (
+        AmountReview(**address, passed=resolved and "amount" not in mismatches),
+        PeriodReview(**address, passed=resolved and set(mismatches).issubset({"amount"})),
+    )
+
+
+class ReviewWorkflow(Workflow):
+    def __init__(self, *, shared_buffer: bool = False):
+        super().__init__(timeout=10)
+        self.shared_buffer = shared_buffer
+
+    @step
+    async def start(self, ctx: Context, ev: BeginReviews) -> AmountReview | PeriodReview | Boundary:
+        for review in ev.initial:
+            ctx.send_event(review)
+        return Boundary()
+
+    @step(num_workers=1)
+    async def collect(self, ctx: Context, ev: AmountReview | PeriodReview | Boundary) -> StopEvent | None:
+        if isinstance(ev, Boundary):
+            if ev.finish:
+                return StopEvent(result=await ctx.store.get("decisions", default=[]))
+            ctx.write_event_to_stream(ev)
+            return None
+
+        buffer_id = "shared" if self.shared_buffer else json.dumps([ev.task_id, ev.revision])
+        pair = ctx.collect_events(ev, [AmountReview, PeriodReview], buffer_id=buffer_id)
+        if pair:
+            amount, period = pair
+            decisions = await ctx.store.get("decisions", default=[])
+            decisions.append({
+                "amount_review": [amount.task_id, amount.revision],
+                "period_review": [period.task_id, period.revision],
+                "decision": "publish" if amount.passed and period.passed else "revise",
+            })
+            await ctx.store.set("decisions", decisions)
+        return None
+
+
+async def replay(
+    reviews: Sequence[AmountReview | PeriodReview],
+    *,
+    shared_buffer: bool = False,
+    restart_at: int | None = None,
+) -> list[dict]:
+    if restart_at is not None and not 0 <= restart_at <= len(reviews):
+        raise ValueError("restart_at must be a boundary in the input sequence")
+    workflow = ReviewWorkflow(shared_buffer=shared_buffer)
+    prefix = len(reviews) if restart_at is None else restart_at
+    handler = workflow.run(start_event=BeginReviews(initial=list(reviews[:prefix])))
+    async for event in handler.stream_events():
+        if isinstance(event, Boundary):
+            break
+
+    if restart_at is not None:
+        snapshot = json.loads(json.dumps(handler.ctx.to_dict()))
+        await handler.cancel_run()
+        workflow = ReviewWorkflow(shared_buffer=shared_buffer)
+        handler = workflow.run(ctx=Context.from_dict(workflow, snapshot))
+
+    for review in reviews[prefix:]:
+        handler.ctx.send_event(review)
+    handler.ctx.send_event(Boundary(finish=True))
+    return await handler
+
+
+async def compare_orders(reviews):
+    expected = {(review.task_id, review.revision): "publish" for review in reviews}
+    for review in reviews:
+        if not review.passed:
+            expected[review.task_id, review.revision] = "revise"
+
+    matrix = []
+    for shared in (True, False):
+        for restart_at in (None, 2):
+            counts = {"correct": 0, "incomplete": 0, "mixed": 0, "wrong_decision": 0}
+            for order in permutations(reviews):
+                rows = await replay(order, shared_buffer=shared, restart_at=restart_at)
+                if len(rows) != len(expected):
+                    counts["incomplete"] += 1
+                elif any(row["amount_review"] != row["period_review"] for row in rows):
+                    counts["mixed"] += 1
+                elif {tuple(row["amount_review"]): row["decision"] for row in rows} != expected:
+                    counts["wrong_decision"] += 1
+                else:
+                    counts["correct"] += 1
+            matrix.append({"shared_buffer": shared, "restart_at": restart_at, **counts})
+    return matrix
+
+
+async def main(matrix: bool):
+    amount1, period1 = review_draft("apple-annual-sales", 1, "wrong-period.json")
+    amount2, period2 = review_draft("apple-annual-sales", 2, "correct-year.json")
+    reviews = [amount1, period2, amount2, period1]
+    if matrix:
+        output = await compare_orders(reviews)
+    else:
+        output = {
+            "shared_buffer": await replay(reviews, shared_buffer=True),
+            "per_draft": await replay(reviews),
+            "per_draft_restored_after_two": await replay(reviews, restart_at=2),
+        }
+    print(json.dumps(output, indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--matrix", action="store_true", help="compare all 24 arrival orders")
+    asyncio.run(main(parser.parse_args().matrix))
