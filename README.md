@@ -22,6 +22,8 @@
 
 复核员只需要审核草稿时，能否隐藏取数工具的原始输出，还能在重启后继续审批？在 OpenAI Agents SDK 0.27.0 的五组离线对照中，只过滤发给复核员的模型输入，可以保留恢复所需的历史，并在批准后发布一次。[五组实验与复跑命令](experiments/002-review-agent/README.md#can-the-reviewer-resume-after-approval-in-the-openai-agents-sdk)
 
+取数员在同一轮查苹果年报并交给复核员时，LangGraph Swarm 0.1.0 能执行查询，复核员却只收到交接回执。第八个实验把路由推迟到整批工具返回后，用接班模型的实际输入核对金额、单位和原调用 ID。[复跑查询与交接实验](experiments/008-batched-swarm-handoff/)
+
 同一个 Agent 同时派出两次财报查询时，原调用能否收到对应的金额和来源单元格？这个 smolagents 示例给每次委派创建独立取数员，并在父模型下一步收到的报告中核对两个财年。[并行查询苹果两个财年的复跑示例](experiments/009-managed-agent-concurrency/)
 
 研究按约一个月聚焦一个重大问题推进。当前集中在多 Agent 协同，后续依次安排机器学习、视觉模型；切换方向前，以能独立复现的问题和验收结果为准。
