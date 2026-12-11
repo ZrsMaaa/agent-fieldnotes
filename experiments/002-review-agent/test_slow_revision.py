@@ -93,14 +93,15 @@ class SlowRevisionTests(unittest.TestCase):
                 child.join(5)
 
     def test_timed_out_remote_call_cannot_overwrite_its_replacement(self):
-        finished, release = Event(), Event()
+        started, finished, release = Event(), Event(), Event()
 
         def delayed_transport():
+            started.set()
             release.wait(20)
             finished.set()
             return {"from": "late transport"}
 
-        async def run():
+        async def run(wall_clock):
             async def blocked(role, payload):
                 return await asyncio.to_thread(delayed_transport)
 
@@ -110,18 +111,21 @@ class SlowRevisionTests(unittest.TestCase):
             try:
                 with self.assertRaises(TimeoutError):
                     await revise_returned(self.store, "apple", 1, {}, blocked,
-                                          ttl_seconds=1, timeout_seconds=1.5)
+                                          ttl_seconds=10, timeout_seconds=1)
+                self.assertTrue(started.is_set())
                 self.assertFalse(finished.is_set())
+                # Drive the persisted clock to the exact cap. Disk I/O for the
+                # successor can take as long as needed after acquisition.
+                self.assertIsNone(self.store.claim_revision("apple", 1))
+                wall_clock.return_value += 1_000_000_000
                 other = ReviewStore(self.path)
-                # asyncio's monotonic timeout and the persisted wall-clock
-                # deadline can fall on different Windows timer ticks.
-                async with asyncio.timeout(0.5):
-                    while (next_ticket := await revise_returned(other, "apple", 1, {}, replacement)) is None:
-                        await asyncio.sleep(0.01)
+                next_ticket = await revise_returned(other, "apple", 1, {}, replacement)
+                self.assertIsNotNone(next_ticket)
                 self.assertEqual(other.decide(next_ticket, "accept"), "published")
             finally:
                 release.set()
-        asyncio.run(run())
+        with patch("revision_worker.time.time_ns", return_value=1_000_000_000) as wall_clock:
+            asyncio.run(run(wall_clock))
         self.assertTrue(finished.is_set())
         self.assertEqual(self.store.result("apple")["published"], {"from": "replacement"})
 
