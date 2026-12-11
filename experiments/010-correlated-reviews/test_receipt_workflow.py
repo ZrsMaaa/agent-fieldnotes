@@ -1,4 +1,7 @@
+import asyncio
+from contextlib import closing
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -54,6 +57,21 @@ class ReceiptWorkflowTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             ReviewWorkflow(shared_buffer=True, receipt_db=self.database)
         self.assertFalse(self.database.exists())
+
+    async def test_submit_waits_for_a_locked_receipt_instead_of_timing_out(self):
+        await replay([], receipt_db=self.database)
+        amount = AmountReview(task_id="locked", revision=1, passed=True)
+        with closing(sqlite3.connect(self.database)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            # The in-memory demo expires at 10 seconds. SQLite permits a longer wait.
+            release = asyncio.get_running_loop().call_later(11, writer.rollback)
+            try:
+                rows = await asyncio.wait_for(replay([amount], receipt_db=self.database), timeout=25)
+            finally:
+                release.cancel()
+        self.assertEqual(rows, [
+            {"task_id": "locked", "revision": 1, "amount": [True], "period": [], "status": "pending"},
+        ])
 
     def test_submit_and_status_cli_share_receipts_across_processes(self):
         pending = [{"task_id": "apple", "revision": 2, "amount": [True], "period": [], "status": "pending"}]

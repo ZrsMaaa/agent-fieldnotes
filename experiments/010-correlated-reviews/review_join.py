@@ -60,7 +60,8 @@ class ReviewWorkflow(Workflow):
     def __init__(self, *, shared_buffer: bool = False, receipt_db: str | Path | None = None):
         if shared_buffer and receipt_db is not None:
             raise ValueError("shared_buffer and receipt_db cannot be used together")
-        super().__init__(timeout=10)
+        # A timed-out asyncio.to_thread write can still commit when the SQLite lock clears.
+        super().__init__(timeout=10 if receipt_db is None else None)
         self.shared_buffer = shared_buffer
         self._receipt_db = receipt_db
         self._receipts: ReviewReceipts | None = None
