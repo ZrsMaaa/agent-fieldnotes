@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from collections import Counter
 import json
 import sys
 from decimal import Decimal
@@ -14,7 +15,7 @@ from ag2 import Agent
 from handoff import RuleConfig, review
 from replay import CITATION
 from review_store import ReviewStore
-from revision_worker import run_revision
+from revision_worker import run_next_revision, run_revision
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "006-claim-check"
@@ -77,6 +78,22 @@ def apply_verdict(store, response):
             "status": verdict["status"], "mismatches": verdict["mismatches"], "effect": effect}
 
 
+def revision_generator(researcher, evidence):
+    async def generate(job):
+        returned = job["ticket"]
+        return await ask(researcher, {"draft": returned["candidate"], "feedback": job["feedback"],
+                                      "target": returned["target"], "evidence": evidence})
+
+    return generate
+
+
+async def repair_next_with_evidence(store, researcher, evidence):
+    """Claim a returned financial target with one matching cell in this worker's table."""
+    coverage = Counter(tuple(cell[field] for field in DIMENSIONS) for cell in evidence["cells"])
+    targets = [dict(zip(DIMENSIONS, values)) for values, count in coverage.items() if count == 1]
+    return await run_next_revision(store, revision_generator(researcher, evidence), eligible_targets=targets)
+
+
 async def correct_period(store, researcher, *, ttl_seconds=120, timeout_seconds=300):
     task = "apple-annual"
     target = load("annual-question.json")
@@ -91,13 +108,9 @@ async def correct_period(store, researcher, *, ttl_seconds=120, timeout_seconds=
 
     without_feedback = await ask(researcher, {"draft": draft, "feedback": [], "target": target, "evidence": evidence})
     require(verify(evidence, without_feedback, target)["mismatches"], ["target.period"])
-    async def generate(job):
-        returned = job["ticket"]
-        return await ask(researcher, {"draft": returned["candidate"], "feedback": job["feedback"],
-                                      "target": returned["target"], "evidence": evidence})
-
-    second = await run_revision(store, task, first["revision"], generate, ttl_seconds=ttl_seconds,
-                                timeout_seconds=timeout_seconds)
+    generate = revision_generator(researcher, evidence)
+    second = await run_revision(store, task, first["revision"], generate,
+                                ttl_seconds=ttl_seconds, timeout_seconds=timeout_seconds)
     if second is None:
         raise RuntimeError(f"No revision is available to claim for {task}")
     second_result = apply_verdict(store, await ask(reviewer, second))
@@ -132,6 +145,36 @@ async def overlap(store, researcher, task_id, replacement, expected_effect):
             "current": current, "published": published}
 
 
+async def seed_mixed_returns(store):
+    annual = load("annual-question.json")
+    apple, amazon = load("apple.json"), load("new-issuer/evidence.json")
+    wrong_amazon = load("model-answers.json")[1]
+    cases = (("mixed-amazon", {**annual, "issuer": "AMZN"}, wrong_amazon, amazon),
+             ("mixed-apple", annual, load("quarter-answer.json"), apple))
+    for task_id, target, draft, evidence in cases:
+        store.start(task_id, target)
+        first = store.submit(task_id, 0, draft)
+        review = apply_verdict(store, await ask(reviewer_for(evidence), first))
+        require(review["effect"], "revise")
+    return cases
+
+
+async def repair_mixed_returns(store):
+    cases = await seed_mixed_returns(store)
+    results = {}
+    # Apple encounters the Amazon task first in task-ID order.
+    for task_id, target, _, evidence in reversed(cases):
+        researcher = Agent(f"researcher_{target['issuer']}", config=RuleConfig(research))
+        ticket = await repair_next_with_evidence(ReviewStore(store.path), researcher, evidence)
+        if ticket is None:
+            raise AssertionError(f"No available return for {target}")
+        require((ticket["task_id"], ticket["revision"]), (task_id, 2))
+        review = apply_verdict(store, await ask(reviewer_for(evidence), ticket))
+        require((review["status"], review["effect"]), ("verified", "published"))
+        results[task_id] = store.result(task_id)
+    return results
+
+
 async def run(store):
     researcher = Agent("researcher", config=RuleConfig(research))
     legacy_reviewer = Agent("legacy_reviewer", config=RuleConfig(review))
@@ -142,13 +185,15 @@ async def run(store):
 
     original = load("model-answers.json")[0]
     equivalent = {**original, "unit": "USD million", "amount": format(Decimal(original["amount"]) * 1000, "f")}
+    mixed = await repair_mixed_returns(store)
     correct = await correct_period(store, researcher)
     fresh = await overlap(store, researcher, "amazon-equivalent", equivalent, "published")
     # A stale approval must also be harmless when B itself cannot pass review.
     bad = await overlap(store, researcher, "amazon-wrong-period", load("model-answers.json")[1], "revise")
     require(bad["current"]["mismatches"], ["target.fiscal_year", "target.period"])
     return {"framework": f"ag2 {version('ag2')}", "real_model_calls": 0, "legacy_equivalent_unit": old,
-            "annual_correction": correct, "overlap_valid_replacement": fresh, "overlap_wrong_replacement": bad}
+            "annual_correction": correct, "overlap_valid_replacement": fresh, "overlap_wrong_replacement": bad,
+            "mixed_evidence_returns": mixed}
 
 
 def main():
@@ -168,6 +213,9 @@ def main():
         for case in ("overlap_valid_replacement", "overlap_wrong_replacement"):
             trace = result[case]
             print(case, "| delayed:", trace["delayed"]["effect"], "| current:", trace["current"]["effect"])
+        for task_id, item in result["mixed_evidence_returns"].items():
+            claim = item["published"]
+            print(task_id, "| published revision", item["revision"], "|", claim["amount"], claim["unit"])
 
 
 if __name__ == "__main__":

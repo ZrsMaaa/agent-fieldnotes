@@ -4,6 +4,7 @@ Publication is the accepted candidate in this database. Each call uses its own
 connection. The immutable target and the revision history survive process exits.
 """
 
+from collections.abc import Mapping
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -259,23 +260,34 @@ class ReviewStore:
                 row = (task_id, revision, target, candidate, feedback)
             return _claim_returned(db, row, ttl_seconds, not_after_ns)
 
-    def claim_next_revision(self, *, ttl_seconds=120, not_after_ns=None):
+    def claim_next_revision(self, *, eligible_targets=None, ttl_seconds=120, not_after_ns=None):
         """Claim one available returned draft in task-ID order, or return None.
 
-        Selection and lease acquisition share one write transaction. The result
-        has the same ticket, feedback and token as claim_revision.
+        eligible_targets is an iterable of complete JSON target objects. Match
+        their stored canonical form, including any extra fields. None accepts
+        every target and an empty iterable accepts none.
         """
+        target_filter = ""
+        parameters = []
+        if eligible_targets is not None:
+            if isinstance(eligible_targets, (Mapping, str, bytes)):
+                raise ValueError("eligible_targets must be an iterable of target objects")
+            # Bind one array of canonical strings, even for more targets than
+            # SQLite permits as individual host parameters.
+            targets = [_record_json(target) for target in eligible_targets]
+            parameters.append(json.dumps(targets, ensure_ascii=False))
+            target_filter = "t.target IN (SELECT value FROM json_each(?)) AND"
         with self._write() as db:
             # Drive the lookup in task order so LIMIT can stop at the first
             # available head even in a database without ANALYZE statistics.
-            row = db.execute("""SELECT t.id, r.revision, t.target, r.candidate, r.feedback
+            row = db.execute(f"""SELECT t.id, r.revision, t.target, r.candidate, r.feedback
                 FROM tasks AS t CROSS JOIN revisions AS r ON r.task_id = t.id
                     AND r.revision = (SELECT MAX(revision) FROM revisions WHERE task_id = t.id)
-                WHERE r.decision = 'revise' AND NOT EXISTS (
+                WHERE {target_filter} r.decision = 'revise' AND NOT EXISTS (
                         SELECT 1 FROM revision_claims AS c
                         WHERE c.task_id = t.id AND c.revision = r.revision AND c.expires_at_ns > ?
                     )
-                ORDER BY t.id LIMIT 1""", (time.time_ns(),)).fetchone()
+                ORDER BY t.id LIMIT 1""", (*parameters, time.time_ns())).fetchone()
             return _claim_returned(db, row, ttl_seconds, not_after_ns)
 
     def renew_revision(self, task_id, expected_revision, token, *, ttl_seconds=120, not_after_ns=None):

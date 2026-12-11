@@ -111,6 +111,63 @@ class ModelHandoffTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("ag2"), "requires the AG2 experiment dependencies")
 class AG2HandoffTests(unittest.TestCase):
+    def test_unrestricted_apple_worker_takes_amazons_lease_before_generation_fails(self):
+        from ag2 import Agent
+        from reliable_handoff import (
+            RuleConfig, load, repair_next_with_evidence, research, revision_generator, seed_mixed_returns,
+        )
+        from revision_worker import run_next_revision
+
+        with TemporaryDirectory() as directory:
+            store = ReviewStore(Path(directory) / "reviews.sqlite")
+            asyncio.run(seed_mixed_returns(store))
+            apple = Agent("apple_researcher", config=RuleConfig(research))
+            amazon = Agent("amazon_researcher", config=RuleConfig(research))
+            amazon_table = load("new-issuer/evidence.json")
+
+            with patch("review_store.time.time_ns", return_value=0) as clock:
+                generate = revision_generator(apple, load("apple.json"))
+                with self.assertRaisesRegex(ValueError, r"Cannot identify a unique cell for .*'issuer': 'AMZN'"):
+                    asyncio.run(run_next_revision(store, generate, ttl_seconds=1))
+                self.assertEqual(store.result("mixed-amazon")["revision"], 1)
+                self.assertIsNone(asyncio.run(repair_next_with_evidence(store, amazon, amazon_table)))
+
+                clock.return_value = 1_000_000_000
+                recovered = asyncio.run(repair_next_with_evidence(store, amazon, amazon_table))
+                self.assertEqual((recovered["task_id"], recovered["revision"]), ("mixed-amazon", 2))
+
+    def test_worker_leaves_uncovered_and_ambiguous_targets_available_to_others(self):
+        from ag2 import Agent
+        from reliable_handoff import (
+            RuleConfig, apply_verdict, ask, load, repair_next_with_evidence, research, reviewer_for,
+        )
+
+        evidence = load("apple.json")
+        quarter = next(cell for cell in evidence["cells"] if cell["id"] == "net-sales-1")
+        evidence["cells"].append({**quarter, "id": "alternate-quarter"})
+        target = load("annual-question.json")
+        reviewer = reviewer_for(evidence)
+        researcher = Agent("apple_researcher", config=RuleConfig(research))
+
+        with TemporaryDirectory() as directory:
+            store = ReviewStore(Path(directory) / "reviews.sqlite")
+            for task, requested, draft in (
+                ("A-missing-year", {**target, "fiscal_year": 2022}, load("correct-year.json")),
+                ("B-ambiguous-quarter", {**target, "period": "Q4"}, load("correct-year.json")),
+                ("C-unique-year", target, {**load("quarter-answer.json"), "issuer": "AMZN"}),
+            ):
+                store.start(task, requested)
+                ticket = store.submit(task, 0, draft)
+                result = apply_verdict(store, asyncio.run(ask(reviewer, ticket)))
+                self.assertEqual(result["effect"], "revise")
+
+            corrected = asyncio.run(repair_next_with_evidence(store, researcher, evidence))
+            self.assertEqual(corrected["task_id"], "C-unique-year")
+            self.assertEqual(corrected["candidate"], load("correct-year.json"))
+            self.assertIsNone(asyncio.run(repair_next_with_evidence(store, researcher, evidence)))
+            for task in ("A-missing-year", "B-ambiguous-quarter"):
+                self.assertIsNotNone(store.claim_revision(task, 1))
+
     def test_delayed_agent_response_survives_its_initial_lease(self):
         from ag2 import Agent
         from reliable_handoff import RuleConfig, correct_period, load, research
