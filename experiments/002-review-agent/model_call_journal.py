@@ -9,6 +9,10 @@ import sqlite3
 from review_store import _json, _nonnegative_sqlite_integer, _task_id
 
 
+class MissingOriginalEvidence(ValueError):
+    """The database contains neither a snapshot nor a recorded researcher request."""
+
+
 class UncertainModelCall(RuntimeError):
     def __init__(self, task_id, revision, attempt):
         self.attempt = attempt
@@ -86,7 +90,7 @@ class ModelCallJournal:
             messages = json.loads(row[0])["body"]["messages"]
             payload = next(message["content"] for message in messages if message["role"] == "user")
             return json.loads(payload)["table"]
-        raise ValueError("Cannot resume: the database contains no original evidence for this task")
+        raise MissingOriginalEvidence("Cannot resume: the database contains no original evidence for this task")
 
     def begin_in(self, db, task_id, revision, request, *, retry_attempt=None):
         """Enroll in the caller's write transaction. Dispatch only after its commit."""

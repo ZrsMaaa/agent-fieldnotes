@@ -142,12 +142,18 @@ python -m unittest -v test_slow_revision
 
 领取退稿和登记调用意图共用一个 SQLite 事务。登记项绑定任务、原稿版本、服务标识及完整请求，包括模型、参数、提示词与财报。答复保存在同一数据库中。接班者如果更换模型或财报，会收到请求不匹配错误。并发授权同一个不确定尝试时，至多一方获得新的发送资格。即使旧答复随后到达，也无法覆盖新尝试。复核员自己的调用仍可能重放。[调用日志](model_call_journal.py) · [并发测试](test_model_call_journal.py) · [进程中断测试](test_model_call_recovery.py)
 
-在本目录运行 `python -m unittest -v test_model_call_recovery test_model_resume_cli` 即可离线复验。要在实际网关运行苹果示例，以下第一条会发起模型调用，完成后写入新的 JSON 记录。审核库已有退稿或待审稿时，进程中断后可用第二条恢复。若原取数员仍持有有效租约，等它到期再试。
+在本目录运行 `python -m unittest -v test_model_startup test_model_call_recovery test_model_resume_cli` 即可离线复验。要在实际网关运行苹果示例，以下第一条会发起模型调用，完成后写入新的 JSON 记录。数据库路径一旦出现，就可以用第二条从已提交的稿件恢复。若原取数员仍持有有效租约，等它到期再试。
 
 ```shell
 python model_handoff.py --live --record apple-run.json --database apple-run.sqlite
 python model_handoff.py --live --resume --database apple-run.sqlite
 ```
+
+首次启动会在同目录的临时库中写入苹果年度营收任务、首稿和原始财报快照，关闭 SQLite 连接，再以不会覆盖已有文件的方式把库放到指定路径。在这之前进程退出，目标路径仍然可用于重新开始。文件就位后才会发出第一个模型请求。若接班时只有第 1 稿，程序直接准备实验中原定的第 2 稿，交给复核员，然后完成财报修订。
+
+恢复时使用库中的财报快照。较早的库可以从已记录的取数请求中还原财报。旧库若只有初始任务或原定的待审首稿，程序校验本地财报与历史版本的 SHA-256 后补存快照。其余已处理过的草稿缺少证据时会停止恢复。
+
+恢复命令先以只读方式识别任务及其原始目标。零字节文件无法证明属于哪次运行，遇到这种旧文件可保留现场，换一个新路径开始。误选其他业务的 SQLite 文件时，程序会在建表和模型调用前退出。[启动与恢复测试](test_model_startup.py)
 
 当程序报告 `UncertainModelCall` 时，默认保留现场。若服务商提供查询且已核实同一次请求的原始答复，调用 `ModelCallJournal(path).complete(task_id, revision, attempt, answer)` 补录后即可恢复。若选择重新发送，在恢复命令末尾加 `--retry-attempt <本次尝试编号>`。示例只为取数调用登记意图。直接使用 Python 接口时，传入 `model` 启用该行为，自定义服务另传 `provider` 区分端点或配置。使用普通回调且省略模型标识时，仍采用已有的接班重试行为。[模型入口](model_handoff.py)
 
