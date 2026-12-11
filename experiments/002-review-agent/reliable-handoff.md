@@ -69,3 +69,11 @@ A 问苹果全年，B 问第四季度。A 先后提交两稿，B 提交一稿。
 python -m pip install -r requirements.txt
 python reliable_handoff.py
 ```
+
+## 上游实测
+
+| 协作环节 | 在公开版本上复现了什么 | 复现与修复分支 |
+| --- | --- | --- |
+| 发现可委派的 Agent | AG2 1.4.1 的父 Agent 能调用后台研究员，但客户端查询能力清单时看不到研究员。把同一研究员注册成前台工具后会出现在清单里。 | [AG2 #3819](https://github.com/ag2ai/ag2/issues/3819) · [修复分支提交](https://github.com/ZrsMaaa/ag2/commit/ae418890e56feb34f50605d78657ab1e4a7cab8f) |
+| 汇合并行结果 | Pydantic Graph 2.80.0 的嵌套 map 多次初始化一个共享 join。让初始化工厂依次返回 100、101 等种子，同一张图的两次运行得到 103、103；修复后是 103、101。 | [Pydantic AI #17214](https://github.com/pydantic/pydantic-ai/issues/17214) · [修复分支](https://github.com/ZrsMaaa/pydantic-ai/tree/fix/initialize-shared-downstream-join-once) |
+| 从首轮路由到后续交接 | LangGraph Swarm 0.1.0 用 Pydantic 模型作父状态时，默认 Agent 还没收到首条消息就出现字段缺失。修复分支同时覆盖 Alice 转交 Bob 后，同一检查点的下一轮仍交给 Bob。 | [LangGraph Swarm #135](https://github.com/langchain-ai/langgraph-swarm-py/issues/135) · [修复分支提交](https://github.com/ZrsMaaa/langgraph-swarm-py/commit/e5ce612c7ec469d17486b346d313f571c3b2687e) |
