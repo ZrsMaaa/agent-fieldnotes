@@ -39,7 +39,7 @@ def _revision_request(task_id, revision, target_json, candidate_json, feedback_j
             "feedback": json.loads(feedback_json) if feedback_json is not None else None}
 
 
-def _claim_returned(db, row, ttl_seconds, not_after_ns):
+def _claim_returned(db, row, ttl_seconds, not_after_ns, include_expiry):
     now, expires = _lease_window(ttl_seconds, not_after_ns)
     if row is None or expires <= now:
         return None
@@ -51,7 +51,10 @@ def _claim_returned(db, row, ttl_seconds, not_after_ns):
         WHERE revision_claims.expires_at_ns <= ?""", (task_id, revision, token, expires, now))
     if written.rowcount == 0:
         return None
-    return {**_revision_request(task_id, revision, target, candidate, feedback), "token": token}
+    job = {**_revision_request(task_id, revision, target, candidate, feedback), "token": token}
+    if include_expiry:
+        job["expires_at_ns"] = expires
+    return job
 
 
 def _record_json(record):
@@ -243,13 +246,15 @@ class ReviewStore:
             return None
         return _revision_request(task_id, revision, target, candidate, feedback)
 
-    def claim_revision(self, task_id, expected_revision, *, ttl_seconds=120, not_after_ns=None):
+    def claim_revision(self, task_id, expected_revision, *, ttl_seconds=120, not_after_ns=None,
+                       include_expiry=False):
         """Claim the current returned draft, or return None if another worker owns it or it changed.
 
         Submit the replacement with the returned token before the deadline. After
         expiry, a worker must acquire a new token. Reading revision_page or
         revision_request does not acquire or extend the claim. not_after_ns sets
-        an optional upper bound in Unix epoch nanoseconds.
+        an optional upper bound in Unix epoch nanoseconds. With include_expiry,
+        the receipt includes the expires_at_ns written by this transaction.
         """
         if not _nonnegative_sqlite_integer(expected_revision):
             raise ValueError("expected_revision must be a nonnegative SQLite integer")
@@ -258,14 +263,16 @@ class ReviewStore:
             row = None
             if revision == expected_revision and decision == "revise":
                 row = (task_id, revision, target, candidate, feedback)
-            return _claim_returned(db, row, ttl_seconds, not_after_ns)
+            return _claim_returned(db, row, ttl_seconds, not_after_ns, include_expiry)
 
-    def claim_next_revision(self, *, eligible_targets=None, ttl_seconds=120, not_after_ns=None):
+    def claim_next_revision(self, *, eligible_targets=None, ttl_seconds=120, not_after_ns=None,
+                            include_expiry=False):
         """Claim one available returned draft in task-ID order, or return None.
 
         eligible_targets is an iterable of complete JSON target objects. Match
         their stored canonical form, including any extra fields. None accepts
-        every target and an empty iterable accepts none.
+        every target and an empty iterable accepts none. include_expiry has the
+        same receipt format as claim_revision.
         """
         target_filter = ""
         parameters = []
@@ -288,13 +295,15 @@ class ReviewStore:
                         WHERE c.task_id = t.id AND c.revision = r.revision AND c.expires_at_ns > ?
                     )
                 ORDER BY t.id LIMIT 1""", (*parameters, time.time_ns())).fetchone()
-            return _claim_returned(db, row, ttl_seconds, not_after_ns)
+            return _claim_returned(db, row, ttl_seconds, not_after_ns, include_expiry)
 
-    def renew_revision(self, task_id, expected_revision, token, *, ttl_seconds=120, not_after_ns=None):
+    def renew_revision(self, task_id, expected_revision, token, *, ttl_seconds=120, not_after_ns=None,
+                       include_expiry=False):
         """Extend the matching live claim, up to an optional Unix epoch nanosecond deadline.
 
         A shorter ttl_seconds never shortens an existing claim. An explicit
-        not_after_ns caps this renewal, including the existing expiry.
+        not_after_ns caps this renewal, including the existing expiry. With
+        include_expiry, success returns the persisted deadline instead of True.
         """
         _task_id(task_id)
         if not _nonnegative_sqlite_integer(expected_revision):
@@ -309,7 +318,12 @@ class ReviewStore:
             updated = db.execute("""UPDATE revision_claims SET expires_at_ns = min(?, max(expires_at_ns, ?))
                 WHERE task_id = ? AND revision = ? AND token = ? AND expires_at_ns > ?""",
                 (cap, expires, task_id, expected_revision, token, now))
-            return updated.rowcount == 1
+            if updated.rowcount == 0:
+                return False
+            if include_expiry:
+                return db.execute("SELECT expires_at_ns FROM revision_claims WHERE task_id = ? AND revision = ?",
+                                  (task_id, expected_revision)).fetchone()[0]
+            return True
 
     def pending_page(self, *, after=None, limit=100):
         """Return current pending tickets in task-ID order, strictly after the cursor.

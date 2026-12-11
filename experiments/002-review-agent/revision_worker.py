@@ -54,38 +54,64 @@ async def _run_claim(store, claim, generate, ttl_seconds, timeout_seconds):
     not_after_ns = time.time_ns() + int(timeout_seconds * 1_000_000_000)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
-    lease = {"ttl_seconds": ttl_seconds, "not_after_ns": not_after_ns}
+    lease = {"ttl_seconds": ttl_seconds, "not_after_ns": not_after_ns, "include_expiry": True}
+
+    def checked_now(operation):
+        now = time.time_ns()
+        if loop.time() >= deadline or now >= not_after_ns:
+            raise TimeoutError(f"Revision {operation} exceeded its time budget")
+        return now
+
     async with asyncio.timeout_at(deadline):
         job = await _store_call(claim, **lease)
-        if loop.time() >= deadline or time.time_ns() >= not_after_ns:
-            raise TimeoutError("Revision claim exceeded its time budget")
+        now = checked_now("claim")
         if job is None:
             return None
 
         task_id, expected_revision = job["ticket"]["task_id"], job["ticket"]["revision"]
         token = job["token"]
-        call = asyncio.create_task(generate(job))
-        try:
-            while not call.done():
-                done, _ = await asyncio.wait({call}, timeout=ttl_seconds / 3)
-                if not done:
-                    owned = await _store_call(store.renew_revision, task_id, expected_revision, token, **lease)
-                    if not owned:
-                        if call.done():
-                            call.result()  # Preserve an error raised during renewal.
-                        if time.time_ns() >= not_after_ns:
-                            raise TimeoutError("Revision renewal exceeded its time budget")
-                        return None
+        expires_at_ns = job.pop("expires_at_ns")
+        interval = ttl_seconds / 3
+        renew_before_start = object()
 
-            candidate = call.result()
-            if loop.time() >= deadline or time.time_ns() >= not_after_ns:
-                raise TimeoutError("Revision generation exceeded its time budget")
-            return await _store_call(store.submit, task_id, expected_revision, candidate, claim_token=token)
+        async def generate_if_current():
+            # The task can sit in the event loop after it is scheduled.
+            left_ns = expires_at_ns - checked_now("generation")
+            if left_ns <= 0 or (expires_at_ns < not_after_ns and left_ns <= interval * 1_000_000_000):
+                return renew_before_start
+            return await generate(job)
+
+        call = None
+        try:
+            while expires_at_ns and now < expires_at_ns:
+                remaining = (expires_at_ns - now) / 1_000_000_000
+                capped = expires_at_ns == not_after_ns
+                if call is None:
+                    call = asyncio.create_task(generate_if_current())
+                wait = interval if capped else min(interval, remaining / 3)
+                done, _ = await asyncio.wait({call}, timeout=wait)
+                if done:
+                    candidate = call.result()
+                    if candidate is not renew_before_start:
+                        checked_now("generation")
+                        return await _store_call(store.submit, task_id, expected_revision, candidate, claim_token=token)
+                    call = None
+                now = checked_now("renewal")
+                if now >= expires_at_ns:
+                    return None
+                if capped:
+                    continue  # The request budget prevents any further extension.
+                expires_at_ns = await _store_call(store.renew_revision, task_id, expected_revision, token, **lease)
+                if call is not None and call.done():
+                    call.result()  # Preserve a generation error raised during renewal.
+                now = checked_now("renewal")
+            return None
         finally:
-            if not call.done():
-                call.cancel()
-                # A callback may suppress cancellation. Drain it without holding up takeover.
-                _finishing_calls.add(call)
-                call.add_done_callback(_finished_after_cancel)
-            elif not call.cancelled():
-                call.exception()
+            if call is not None:
+                if not call.done():
+                    call.cancel()
+                    # A callback may suppress cancellation. Drain it without holding up takeover.
+                    _finishing_calls.add(call)
+                    call.add_done_callback(_finished_after_cancel)
+                elif not call.cancelled():
+                    call.exception()
