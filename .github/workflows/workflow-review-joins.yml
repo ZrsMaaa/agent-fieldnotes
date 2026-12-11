@@ -33,3 +33,4 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -v
       - run: python review_join.py --matrix
+      - run: python receipt_trials.py

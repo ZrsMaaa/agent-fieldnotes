@@ -1,0 +1,85 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from review_join import AmountReview, PeriodReview, ReviewWorkflow, replay
+
+
+def run_cli(command, database, *arguments):
+    cli = Path(__file__).with_name("receipt_cli.py")
+    return subprocess.run(
+        [sys.executable, "-X", "utf8", str(cli), command, str(database), *arguments],
+        capture_output=True, encoding="utf-8", timeout=30,
+    )
+
+
+class ReceiptWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.database = Path(directory) / "reviews.sqlite"
+
+    async def test_redelivery_before_and_after_context_restore(self):
+        amount = AmountReview(task_id="apple", revision=1, passed=True)
+        period = PeriodReview(task_id="apple", revision=1, passed=False)
+
+        rows = await replay(
+            [amount, amount, period, amount], restart_at=3, receipt_db=self.database,
+        )
+
+        self.assertEqual(rows, [
+            {"task_id": "apple", "revision": 1, "amount": [True], "period": [False], "status": "revise"},
+        ])
+
+    async def test_fresh_workflow_reports_prior_receipts_and_late_conflict(self):
+        amount = AmountReview(task_id="apple", revision=1, passed=True)
+        period = PeriodReview(task_id="apple", revision=1, passed=True)
+        other = PeriodReview(task_id="pear", revision=1, passed=False)
+
+        initial = await replay([other, amount, period], receipt_db=self.database)
+        self.assertEqual(initial, [
+            {"task_id": "apple", "revision": 1, "amount": [True], "period": [True], "status": "publish"},
+            {"task_id": "pear", "revision": 1, "amount": [], "period": [False], "status": "pending"},
+        ])
+
+        changed = await replay([amount.model_copy(update={"passed": False})], receipt_db=self.database)
+        self.assertEqual(changed, [
+            {"task_id": "apple", "revision": 1, "amount": [False, True], "period": [True], "status": "conflict"},
+            {"task_id": "pear", "revision": 1, "amount": [], "period": [False], "status": "pending"},
+        ])
+
+    def test_shared_buffer_rejects_receipt_database(self):
+        with self.assertRaises(ValueError):
+            ReviewWorkflow(shared_buffer=True, receipt_db=self.database)
+        self.assertFalse(self.database.exists())
+
+    def test_submit_and_status_cli_share_receipts_across_processes(self):
+        pending = [{"task_id": "apple", "revision": 2, "amount": [True], "period": [], "status": "pending"}]
+        revised = [{"task_id": "apple", "revision": 2, "amount": [True], "period": [False], "status": "revise"}]
+        for command, arguments, expected in [
+            ("submit", ["apple", "2", "amount", "pass"], pending),
+            ("submit", ["apple", "2", "period", "fail"], revised),
+            ("status", [], revised),
+        ]:
+            with self.subTest(command=command, arguments=arguments):
+                process = run_cli(command, self.database, *arguments)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(json.loads(process.stdout), expected)
+
+    def test_cli_reports_inaccessible_database_paths(self):
+        missing_parent = self.database.parent / "missing" / "reviews.sqlite"
+        for command, database, arguments in [
+            ("status", self.database, []),
+            ("submit", missing_parent, ["apple", "1", "amount", "pass"]),
+        ]:
+            with self.subTest(command=command):
+                process = run_cli(command, database, *arguments)
+                self.assertEqual(process.returncode, 2)
+                self.assertIn(str(database), process.stderr)
+                self.assertFalse(database.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
