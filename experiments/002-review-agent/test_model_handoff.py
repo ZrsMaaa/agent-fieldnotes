@@ -111,6 +111,28 @@ class ModelHandoffTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("ag2"), "requires the AG2 experiment dependencies")
 class AG2HandoffTests(unittest.TestCase):
+    def test_delayed_agent_response_survives_its_initial_lease(self):
+        from ag2 import Agent
+        from reliable_handoff import RuleConfig, correct_period, load, research
+
+        class DelayedAgent:
+            def __init__(self):
+                self.agent = Agent("researcher", config=RuleConfig(research))
+                self.repairs = 0
+
+            async def ask(self, raw):
+                if json.loads(raw).get("feedback"):
+                    self.repairs += 1
+                    await asyncio.sleep(1.4)
+                return await self.agent.ask(raw)
+
+        with TemporaryDirectory() as directory:
+            researcher = DelayedAgent()
+            corrected = asyncio.run(correct_period(ReviewStore(Path(directory) / "reviews.sqlite"),
+                                                   researcher, ttl_seconds=1, timeout_seconds=12))
+        self.assertEqual(researcher.repairs, 1)
+        self.assertEqual(corrected["published"], load("correct-year.json"))
+
     def test_repair_one_task_while_another_has_an_unresolvable_citation(self):
         from ag2 import Agent
         from reliable_handoff import RuleConfig, apply_verdict, ask, correct_period, load, research, reviewer_for

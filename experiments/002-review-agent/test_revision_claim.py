@@ -1,13 +1,16 @@
 """Exercise acquisition, expiry and takeover through the public store API."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from multiprocessing import get_context
 import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 import unittest
+from unittest.mock import patch
 
 from review_store import ReviewStore
 
@@ -110,3 +113,85 @@ class RevisionClaimTests(unittest.TestCase):
             with self.subTest(ttl=ttl), self.assertRaises(ValueError):
                 self.store.claim_revision("A", 1, ttl_seconds=ttl)
         self.assertIsNotNone(self.store.claim_revision("A", 1))
+
+    def test_renewal_persists_and_a_shorter_ttl_does_not_reduce_it(self):
+        with patch("review_store.time.time_ns", return_value=0) as clock:
+            claim = self.store.claim_revision("A", 1, ttl_seconds=2)
+            clock.return_value = 1_000_000_000
+            reopened = ReviewStore(self.path)
+            self.assertTrue(reopened.renew_revision("A", 1, claim["token"], ttl_seconds=3))
+            self.assertTrue(self.store.renew_revision("A", 1, claim["token"], ttl_seconds=0.01))
+            clock.return_value = 3_999_999_999
+            self.assertIsNone(reopened.claim_revision("A", 1))
+            clock.return_value += 1
+            self.assertFalse(self.store.renew_revision("A", 1, claim["token"]))
+            replacement = reopened.claim_revision("A", 1)
+            self.assertNotEqual(replacement["token"], claim["token"])
+            self.assertFalse(reopened.renew_revision("A", 1, claim["token"]))
+            reopened.submit("A", 1, {}, claim_token=replacement["token"])
+            self.assertFalse(reopened.renew_revision("A", 1, replacement["token"]))
+
+    def test_renewal_only_extends_the_matching_returned_version(self):
+        self.store.start("B", {})
+        other = self.store.submit("B", 0, {})
+        self.store.decide(other, "revise")
+        with patch("review_store.time.time_ns", return_value=0) as clock:
+            claim = self.store.claim_revision("A", 1, ttl_seconds=1)
+            self.store.claim_revision("B", 1, ttl_seconds=1)
+            for task, revision, token in [("B", 1, claim["token"]), ("A", 2, claim["token"]), ("A", 1, "other")]:
+                with self.subTest(task=task, revision=revision):
+                    self.assertFalse(self.store.renew_revision(task, revision, token))
+            clock.return_value = 1_000_000_000
+            self.assertIsNotNone(self.store.claim_revision("B", 1))
+            self.assertIsNotNone(self.store.claim_revision("A", 1))
+
+    def test_absolute_deadline_caps_claim_and_consecutive_renewals(self):
+        second = 1_000_000_000
+        cap = 3 * second
+        with patch("review_store.time.time_ns", return_value=0) as clock:
+            claim = self.store.claim_revision("A", 1, ttl_seconds=2, not_after_ns=cap)
+            for now in (second, 2 * second, cap - 1):
+                clock.return_value = now
+                self.assertTrue(self.store.renew_revision("A", 1, claim["token"], ttl_seconds=2, not_after_ns=cap))
+                self.assertIsNone(self.store.claim_revision("A", 1))
+            clock.return_value = cap
+            self.assertFalse(self.store.renew_revision("A", 1, claim["token"], not_after_ns=cap))
+            self.assertIsNone(self.store.claim_revision("A", 1, not_after_ns=cap))
+            self.assertIsNotNone(self.store.claim_revision("A", 1, ttl_seconds=20, not_after_ns=cap + second))
+            clock.return_value += second
+            self.assertIsNotNone(self.store.claim_revision("A", 1))
+
+    def test_invalid_deadline_cannot_acquire_or_extend_a_claim(self):
+        with patch("review_store.time.time_ns", return_value=0) as clock:
+            for cap in (-1, True, 2**63, 1.5):
+                with self.subTest(cap=cap), self.assertRaises(ValueError):
+                    self.store.claim_revision("A", 1, not_after_ns=cap)
+            claim = self.store.claim_revision("A", 1, ttl_seconds=1)
+            with self.assertRaises(ValueError):
+                self.store.renew_revision("A", 1, claim["token"], not_after_ns=True)
+            clock.return_value = 1_000_000_000
+            self.assertIsNotNone(self.store.claim_revision("A", 1))
+
+    def test_waiting_for_a_writer_does_not_revive_an_expired_claim(self):
+        reached_begin = Event()
+        with patch("review_store.time.time_ns", return_value=0) as clock:
+            claim = self.store.claim_revision("A", 1, ttl_seconds=1)
+            original_connect = self.store._connect
+
+            def observe_begin():
+                db = original_connect()
+                db.set_trace_callback(lambda sql: reached_begin.set() if sql == "BEGIN IMMEDIATE" else None)
+                return db
+
+            blocker = sqlite3.connect(self.path)
+            self.addCleanup(blocker.close)
+            blocker.execute("BEGIN IMMEDIATE")
+            with ThreadPoolExecutor(max_workers=1) as pool, patch.object(self.store, "_connect", observe_begin):
+                renewal = pool.submit(self.store.renew_revision, "A", 1, claim["token"])
+                try:
+                    self.assertTrue(reached_begin.wait(5))
+                    clock.return_value = 1_000_000_000
+                finally:
+                    blocker.rollback()
+                self.assertFalse(renewal.result(timeout=5))
+            self.assertIsNotNone(self.store.claim_revision("A", 1))

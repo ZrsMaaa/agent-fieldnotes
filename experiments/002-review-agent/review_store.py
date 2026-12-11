@@ -48,6 +48,18 @@ def _nonnegative_sqlite_integer(value):
     return type(value) is int and 0 <= value <= 2**63 - 1
 
 
+def _lease_window(ttl_seconds, not_after_ns):
+    if type(ttl_seconds) not in (int, float) or not 0 < ttl_seconds <= 2**63 - 1:
+        raise ValueError("ttl_seconds must be finite and positive")
+    if not_after_ns is not None and not _nonnegative_sqlite_integer(not_after_ns):
+        raise ValueError("not_after_ns must be a nonnegative SQLite integer")
+    now = time.time_ns()
+    expires = now + int(ttl_seconds * 1_000_000_000)
+    if not now < expires <= 2**63 - 1:
+        raise ValueError("The lease deadline must fit in a SQLite integer at nanosecond precision")
+    return now, expires if not_after_ns is None else min(expires, not_after_ns)
+
+
 def _task_id(value):
     if not isinstance(value, str) or not value.strip():
         raise ValueError("task_id must be a nonempty string")
@@ -215,24 +227,20 @@ class ReviewStore:
             return None
         return _revision_request(task_id, revision, target, candidate, feedback)
 
-    def claim_revision(self, task_id, expected_revision, *, ttl_seconds=120):
+    def claim_revision(self, task_id, expected_revision, *, ttl_seconds=120, not_after_ns=None):
         """Claim the current returned draft, or return None if another worker owns it or it changed.
 
         Submit the replacement with the returned token before the deadline. After
         expiry, a worker must acquire a new token. Reading revision_page or
-        revision_request does not acquire or extend the claim.
+        revision_request does not acquire or extend the claim. not_after_ns sets
+        an optional upper bound in Unix epoch nanoseconds.
         """
         if not _nonnegative_sqlite_integer(expected_revision):
             raise ValueError("expected_revision must be a nonnegative SQLite integer")
-        if type(ttl_seconds) not in (int, float) or not 0 < ttl_seconds <= 2**63 - 1:
-            raise ValueError("ttl_seconds must be finite and positive")
         with self._write() as db:
             target, revision, candidate, decision, feedback = _head(db, task_id)
-            now = time.time_ns()
-            expires = now + int(ttl_seconds * 1_000_000_000)
-            if not now < expires <= 2**63 - 1:
-                raise ValueError("The lease deadline must fit in a SQLite integer at nanosecond precision")
-            if revision != expected_revision or decision != "revise":
+            now, expires = _lease_window(ttl_seconds, not_after_ns)
+            if expires <= now or revision != expected_revision or decision != "revise":
                 return None
             token = secrets.token_hex(16)
             written = db.execute("""INSERT INTO revision_claims(task_id, revision, token, expires_at_ns)
@@ -242,6 +250,27 @@ class ReviewStore:
             if written.rowcount == 0:
                 return None
             return {**_revision_request(task_id, revision, target, candidate, feedback), "token": token}
+
+    def renew_revision(self, task_id, expected_revision, token, *, ttl_seconds=120, not_after_ns=None):
+        """Extend the matching live claim, up to an optional Unix epoch nanosecond deadline.
+
+        A shorter ttl_seconds never shortens an existing claim. An explicit
+        not_after_ns caps this renewal, including the existing expiry.
+        """
+        _task_id(task_id)
+        if not _nonnegative_sqlite_integer(expected_revision):
+            raise ValueError("expected_revision must be a nonnegative SQLite integer")
+        if not isinstance(token, str) or not token:
+            return False
+        with self._write() as db:
+            now, expires = _lease_window(ttl_seconds, not_after_ns)
+            if expires <= now:
+                return False
+            cap = 2**63 - 1 if not_after_ns is None else not_after_ns
+            updated = db.execute("""UPDATE revision_claims SET expires_at_ns = min(?, max(expires_at_ns, ?))
+                WHERE task_id = ? AND revision = ? AND token = ? AND expires_at_ns > ?""",
+                (cap, expires, task_id, expected_revision, token, now))
+            return updated.rowcount == 1
 
     def pending_page(self, *, after=None, limit=100):
         """Return current pending tickets in task-ID order, strictly after the cursor.
