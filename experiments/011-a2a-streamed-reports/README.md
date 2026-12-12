@@ -121,3 +121,19 @@ python claim_status.py /path/to/claims.sqlite expense-55
 ```shell
 python -m unittest -v test_booking_retry.BookingRetryTests.test_reconcile_lost_reply_after_both_services_stop
 ```
+
+### 记账进程在提交边界退出
+
+`booking_crash.py` 把记账服务放在独立 Python 进程里。第一次请求仍通过真实 A2A gRPC 服务生成报告，记账进程在指定边界调用 `os._exit(73)`。提交前的退出点位于四行凭证写入之后、SQLite 事务提交之前。提交后的退出点位于账本函数返回之后、gRPC 回执送出之前。报告服务所在进程在两次请求之间持续运行。
+
+| 记账进程退出时点 | 第一次客户端结果 | 重发前按单号查询 | 新进程收到相同请求 | 最终账本 |
+| --- | --- | --- | --- | --- |
+| 写入四行后、提交前 | `UNAVAILABLE` | `not_found` | `booked` | 1 笔、5500 分 |
+| 提交后、回执前 | `UNAVAILABLE` | `booked`，四张凭证 | `already_booked` | 1 笔、5500 分 |
+
+两个场景的客户端错误相同。查询同一个 SQLite 账本时，已提交的凭证可直接读回。提交前退出留下的未提交写入由 SQLite 回滚。实验覆盖记账进程退出和重启，报告服务与操作系统继续运行。
+
+```shell
+python booking_crash.py
+python -m unittest -v test_booking_crash
+```
