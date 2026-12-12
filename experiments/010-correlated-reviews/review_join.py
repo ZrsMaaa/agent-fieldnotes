@@ -3,11 +3,13 @@
 import argparse
 import asyncio
 from collections.abc import Sequence
+import hashlib
 from itertools import permutations
 import json
 from pathlib import Path
 import sys
 
+from pydantic import Field
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 
@@ -24,6 +26,7 @@ class Review(Event):
     task_id: str
     revision: int
     passed: bool
+    digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class AmountReview(Review):
@@ -42,18 +45,36 @@ class BeginReviews(StartEvent):
     initial: list[AmountReview | PeriodReview]
 
 
-def review_draft(task_id: str, revision: int, claim_file: str) -> tuple[AmountReview, PeriodReview]:
-    def fixture(name):
-        return json.loads((FIXTURES / name).read_bytes())
+def fixture(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_bytes())
 
-    verdict = verify(fixture("apple.json"), fixture(claim_file), fixture("annual-question.json"))
+
+def review_digest(candidate: dict, target: dict, evidence: dict) -> str:
+    """Identify what the reviewers saw, including the source snapshot."""
+    inputs = {"candidate": candidate, "target": target, "evidence": evidence}
+    canonical = json.dumps(inputs, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def review_claim(
+    task_id: str, revision: int, candidate: dict, target: dict, evidence: dict
+) -> tuple[AmountReview, PeriodReview]:
+    if not isinstance(target, dict):
+        raise ValueError("Review requires a target question object")
+    verdict = verify(evidence, candidate, target)
     resolved = verdict["evidence"] is not None
     mismatches = verdict["mismatches"]
-    address = {"task_id": task_id, "revision": revision}
+    address = {"task_id": task_id, "revision": revision,
+               "digest": review_digest(candidate, target, evidence)}
     return (
         AmountReview(**address, passed=resolved and "amount" not in mismatches),
         PeriodReview(**address, passed=resolved and set(mismatches).issubset({"amount"})),
     )
+
+
+def review_draft(task_id: str, revision: int, claim_file: str) -> tuple[AmountReview, PeriodReview]:
+    return review_claim(task_id, revision, fixture(claim_file),
+                        fixture("annual-question.json"), fixture("apple.json"))
 
 
 class ReviewWorkflow(Workflow):
@@ -87,19 +108,27 @@ class ReviewWorkflow(Workflow):
 
         if self._receipts is not None:
             role = "amount" if isinstance(ev, AmountReview) else "period"
-            await asyncio.to_thread(self._receipts.record, ev.task_id, ev.revision, role, ev.passed)
+            await asyncio.to_thread(
+                self._receipts.record, ev.task_id, ev.revision, role, ev.passed, digest=ev.digest
+            )
             return None
 
-        buffer_id = "shared" if self.shared_buffer else json.dumps([ev.task_id, ev.revision])
+        address = [ev.task_id, ev.revision]
+        if ev.digest is not None:
+            address.append(ev.digest)
+        buffer_id = "shared" if self.shared_buffer else json.dumps(address)
         pair = ctx.collect_events(ev, [AmountReview, PeriodReview], buffer_id=buffer_id)
         if pair:
             amount, period = pair
             decisions = await ctx.store.get("decisions", default=[])
-            decisions.append({
+            decision = {
                 "amount_review": [amount.task_id, amount.revision],
                 "period_review": [period.task_id, period.revision],
                 "decision": "publish" if amount.passed and period.passed else "revise",
-            })
+            }
+            if amount.digest is not None or period.digest is not None:
+                decision.update(amount_digest=amount.digest, period_digest=period.digest)
+            decisions.append(decision)
             await ctx.store.set("decisions", decisions)
         return None
 
@@ -133,10 +162,10 @@ async def replay(
 
 
 async def compare_orders(reviews):
-    expected = {(review.task_id, review.revision): "publish" for review in reviews}
+    expected = {(review.task_id, review.revision, review.digest): "publish" for review in reviews}
     for review in reviews:
         if not review.passed:
-            expected[review.task_id, review.revision] = "revise"
+            expected[review.task_id, review.revision, review.digest] = "revise"
 
     matrix = []
     for shared in (True, False):
@@ -146,9 +175,16 @@ async def compare_orders(reviews):
                 rows = await replay(order, shared_buffer=shared, restart_at=restart_at)
                 if len(rows) != len(expected):
                     counts["incomplete"] += 1
-                elif any(row["amount_review"] != row["period_review"] for row in rows):
+                elif any(
+                    row["amount_review"] != row["period_review"]
+                    or row.get("amount_digest") != row.get("period_digest")
+                    for row in rows
+                ):
                     counts["mixed"] += 1
-                elif {tuple(row["amount_review"]): row["decision"] for row in rows} != expected:
+                elif {
+                    (*row["amount_review"], row.get("amount_digest")): row["decision"]
+                    for row in rows
+                } != expected:
                     counts["wrong_decision"] += 1
                 else:
                     counts["correct"] += 1
