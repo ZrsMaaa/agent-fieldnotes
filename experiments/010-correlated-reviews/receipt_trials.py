@@ -25,7 +25,7 @@ async def compare_redeliveries(directory: Path) -> list[dict]:
     for case, retry, expected_period, expected_status in cases:
         orders = sorted(set(permutations(("amount", "amount", "period_fail", retry))))
         expected = [{
-            "task_id": task, "revision": 1, "amount": [True],
+            "task_id": task, "revision": 1, "digest": amount.digest, "amount": [True],
             "period": expected_period, "status": expected_status,
         }]
         multiple_decisions = 0

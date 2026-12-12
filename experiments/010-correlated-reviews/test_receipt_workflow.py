@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from review_join import AmountReview, PeriodReview, ReviewWorkflow, replay
+from receipt_store import ReviewReceipts
+from review_join import AmountReview, BeginReviews, Boundary, PeriodReview, ReviewWorkflow, replay, review_draft
 
 
 def run_cli(command, database, *arguments):
@@ -23,6 +24,20 @@ class ReceiptWorkflowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.database = Path(directory) / "reviews.sqlite"
+
+    async def test_initial_reviews_are_committed_at_the_restart_boundary(self):
+        amount, period = review_draft("apple", 1, "wrong-period.json")
+        workflow = ReviewWorkflow(receipt_db=self.database)
+        handler = workflow.run(start_event=BeginReviews(initial=[amount, period]))
+        try:
+            marker = await asyncio.wait_for(anext(handler.stream_events()), timeout=10)
+            self.assertIsInstance(marker, Boundary)
+            self.assertEqual(ReviewReceipts(self.database, create=False).status(), [
+                {"task_id": "apple", "revision": 1, "digest": amount.digest,
+                 "amount": [True], "period": [False], "status": "revise"},
+            ])
+        finally:
+            await handler.cancel_run()
 
     async def test_redelivery_before_and_after_context_restore(self):
         amount = AmountReview(task_id="apple", revision=1, passed=True)

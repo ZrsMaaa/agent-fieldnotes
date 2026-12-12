@@ -69,7 +69,7 @@ class ReceiptRecoveryTests(unittest.TestCase):
                 handler.ctx.send_event(Boundary(finish=True))
                 return await handler
 
-            expected = [{"task_id": TASK, "revision": 1, "amount": [True],
+            expected = [{"task_id": TASK, "revision": 1, "digest": period.digest, "amount": [True],
                          "period": [False], "status": "revise"}]
             self.assertEqual(asyncio.run(restore()), expected)
             self.assertEqual(asyncio.run(restore()), expected)
@@ -96,11 +96,13 @@ class ReceiptRecoveryTests(unittest.TestCase):
                         worker.join()
                     worker.close()
 
+            first, _ = review_draft(TASK, 1, "wrong-period.json")
+            second, _ = review_draft(TASK, 2, "correct-year.json")
             self.assertEqual(ReviewReceipts(database).status(), [
-                {"task_id": TASK, "revision": 1, "amount": [True],
+                {"task_id": TASK, "revision": 1, "digest": first.digest, "amount": [True],
                  "period": [False, True], "status": "conflict"},
-                {"task_id": TASK, "revision": 2, "amount": [True],
+                {"task_id": TASK, "revision": 2, "digest": second.digest, "amount": [True],
                  "period": [True], "status": "publish"},
-                {"task_id": "unanswered", "revision": 1, "amount": [True],
+                {"task_id": "unanswered", "revision": 1, "digest": second.digest, "amount": [True],
                  "period": [], "status": "pending"},
             ])
