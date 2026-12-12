@@ -162,3 +162,29 @@ python -m unittest -v test_booking_crash
 python remote_recovery.py
 python -m unittest -v test_remote_recovery
 ```
+
+### 提交方和记账进程都退出后
+
+上一个实验靠提交方在内存里保存原始请求。这里让记账进程在 SQLite 提交前或提交后调用 `os._exit(73)`，再让提交方收到 `UNAVAILABLE` 后调用 `os._exit(74)`。恢复工作交给新的 Python 进程。它拿到本地提交记录、当前凭证清单和两个 gRPC 地址，从记录里找回单号，无需打开服务端账本。
+
+在本目录用上面的 Python 3.12 环境复跑。第一条命令输出四组 JSON，第二条还会验证并发恢复、清单不一致和回执滞后。
+
+```shell
+python client_restart.py
+python -m unittest -v test_client_restart test_submission_record
+```
+
+| 场景 | 新进程查到的状态 | 每个新进程重发次数 | 核对结果 | 最终账本 |
+| --- | --- | --- | --- | --- |
+| `before_commit` 写入四行后、提交前退出 | `not_found` | 1 | `confirmed` | 1 笔，55 元 |
+| `after_commit` 提交后、回执前退出 | `confirmed` | 0 | `confirmed` | 1 笔，55 元 |
+| `lost_twice` 提交前退出，重发入账后又丢回执 | `not_found` → `confirmed` | 1 → 0 | `unknown` → `confirmed` | 1 笔，55 元 |
+| `replaced_receipt` 提交前退出，恢复时换了同价餐票 | `not_found` | 0 | `conflict` | 0 笔 |
+
+**新进程如何认出原单？** 首次发送前，[提交方](submission_record.py)在单独的 SQLite 文件中用一个事务保存原始 protobuf 字节、凭证清单和校验值。请求里有独立生成的报销单号和消息 ID。测试在服务端刚收到请求时就从客户端文件读出了相同的字节。恢复时只读原文件，文件丢失、损坏或首次写入未完成都会中止恢复。SHA-256 用于检查数据一致性，不能证明提交人身份。
+
+**何时重发？** [恢复进程](client_restart.py)先远程查单。只有查到 `not_found` 且当前清单逐张匹配时，才原样发出保存的请求。新请求还在 `receipt_manifest_sha256` 中携带按票号排序后计算的清单摘要。记账服务先与自己的固定数据源核对，再取报告逐张复核。即使总额相同，只要双方最初的清单中有一张同价餐票的编号不同，或两张票的金额互换，首次提交和重试都会在入账前返回 `FAILED_PRECONDITION`。旧实验没有携带这个可选字段。
+
+**怎样验证重发？** 对比 `booking_exit.request_hashes` 与各次 `recoveries[].request_hashes`。记账服务在解码前记录每次收到的请求摘要，空列表表示没有收到重发。[测试](test_client_restart.py)还用两种字段顺序编码同一条 protobuf 消息，确认发出的字节保留原顺序。收到写入成功的回复后仍要查回执。若回执服务仍返回 `not_found`，结果为 `unknown`，这一轮不再重发。若查询本身失败，调用方会收到相应的 RPC 错误。
+
+**并发时会多记一笔吗？** 测试让两个恢复进程都读到 `not_found` 再继续。它们各发了一次相同请求，记账服务分别得到 `booked` 和 `already_booked`。同一个 SQLite 账本按报销单号保留一笔 5500 分的记录，其中两张 2000 分的餐票都在。这个结论依赖所有写入使用同一账本和单号。实验使用本机合成凭证，在原写入进程退出后才恢复，未模拟磁盘丢失、多主写入或真实支付。

@@ -34,6 +34,7 @@ async def _worker(reporter: str, ledger: Path, boundary: str) -> None:
     # still perform review, write all four receipts, and handle the same request.
     original_ledger = claim_ledger._ledger
     original_book = booking_retry.book_claim
+    request_hashes = []
 
     @contextmanager
     def exit_before_commit(path: Path):
@@ -41,11 +42,11 @@ async def _worker(reporter: str, ledger: Path, boundary: str) -> None:
             yield db
             if not db.in_transaction:
                 raise RuntimeError("No active transaction at the pre-commit boundary.")
-            _exit_at_boundary("before_commit", pending_rows=db.total_changes)
+            _exit_at_boundary("before_commit", pending_rows=db.total_changes, request_hashes=request_hashes)
 
     def exit_after_commit(*args, **kwargs):
         outcome = original_book(*args, **kwargs)
-        _exit_at_boundary("after_commit", booking=outcome)
+        _exit_at_boundary("after_commit", booking=outcome, request_hashes=request_hashes)
 
     async with AsyncExitStack() as resources:
         if boundary == "before_commit":
@@ -53,7 +54,7 @@ async def _worker(reporter: str, ledger: Path, boundary: str) -> None:
         elif boundary == "after_commit":
             resources.enter_context(patch.object(booking_retry, "book_claim", exit_after_commit))
         address, _ = await resources.enter_async_context(
-            booking_retry.booking_service(reporter, ledger)
+            booking_retry.booking_service(reporter, ledger, request_hashes=request_hashes)
         )
         print(address, flush=True)
         await asyncio.to_thread(sys.stdin.buffer.read)
@@ -81,13 +82,28 @@ async def _start_worker(reporter: str, ledger: Path, boundary: str):
             await process.wait()
 
 
-async def submit_until_exit(reporter: str, ledger: Path, boundary: str) -> tuple[bytes, dict]:
-    """Send one booking request and observe the process exit before the client gets a reply."""
+@asynccontextmanager
+async def crashing_booking(reporter: str, ledger: Path, boundary: str):
+    """Start a fresh booking worker and collect its exit evidence after the call."""
     if boundary not in BOUNDARIES:
         raise ValueError(f"Unknown transaction boundary: {boundary!r}")
     if ledger.exists():
         raise FileExistsError(ledger)
     claim_ledger.ledger_totals(ledger)
+    evidence = {}
+    async with _start_worker(reporter, ledger, boundary) as (address, crashed):
+        yield address, evidence
+        exit_code = await asyncio.wait_for(crashed.wait(), timeout=RPC_TIMEOUT)
+        marker = await asyncio.wait_for(crashed.stdout.readline(), timeout=RPC_TIMEOUT)
+        if exit_code != CRASH_CODE or not marker:
+            raise RuntimeError(f"Expected an injected exit, got {exit_code}.")
+        evidence.update(json.loads(marker), code=exit_code)
+        if evidence["boundary"] != boundary:
+            raise RuntimeError(f"The worker exited at {evidence['boundary']!r}.")
+
+
+async def submit_until_exit(reporter: str, ledger: Path, boundary: str) -> tuple[bytes, dict]:
+    """Send one booking request and observe the process exit before the client gets a reply."""
     payload = pb.SendMessageRequest(
         message=pb.Message(
             role=pb.Role.ROLE_USER,
@@ -97,7 +113,7 @@ async def submit_until_exit(reporter: str, ledger: Path, boundary: str) -> tuple
         )
     ).SerializeToString(deterministic=True)
 
-    async with _start_worker(reporter, ledger, boundary) as (address, crashed):
+    async with crashing_booking(reporter, ledger, boundary) as (address, evidence):
         try:
             await booking_retry.send_booking_bytes(address, payload)
         except grpc.aio.AioRpcError as error:
@@ -106,14 +122,7 @@ async def submit_until_exit(reporter: str, ledger: Path, boundary: str) -> tuple
             first_status = error.code().name
         else:
             raise RuntimeError("The crashed server returned a booking reply.")
-        exit_code = await asyncio.wait_for(crashed.wait(), timeout=RPC_TIMEOUT)
-        marker = await asyncio.wait_for(crashed.stdout.readline(), timeout=RPC_TIMEOUT)
-        if exit_code != CRASH_CODE or not marker:
-            raise RuntimeError(f"Expected an injected exit, got {exit_code}.")
-        evidence = json.loads(marker)
-        if evidence["boundary"] != boundary:
-            raise RuntimeError(f"The worker exited at {evidence['boundary']!r}.")
-    return payload, {"code": exit_code, "client_status": first_status, **evidence}
+    return payload, {"client_status": first_status, **evidence}
 
 
 async def run_crash_trial(directory: Path, boundary: str) -> dict:

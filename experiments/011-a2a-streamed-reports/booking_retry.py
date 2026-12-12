@@ -23,6 +23,7 @@ from report_review import (
     review_task,
     serve_expenses,
 )
+from submission_record import manifest_digest
 
 LIMIT_CENTS = 5800
 A2A_SERVICE_NAME = pb.DESCRIPTOR.services_by_name["A2AService"].full_name
@@ -32,11 +33,13 @@ LOST_REPLY = "Injected reply loss after the booking commit."
 
 class BookingService:
     def __init__(
-        self, reporter: rpc.A2AServiceStub, claims: Path, lose_next_reply: bool
+        self, reporter: rpc.A2AServiceStub, claims: Path, lose_next_reply: bool,
+        request_hashes: list[str] | None = None,
     ):
         self.reporter = reporter
         self.claims = claims
         self.lose_next_reply = lose_next_reply
+        self.request_hashes = request_hashes
         self.attempts = []
 
     async def SendMessage(
@@ -45,6 +48,9 @@ class BookingService:
         context: grpc.aio.ServicerContext,
     ) -> pb.SendMessageResponse:
         request_sha256 = hashlib.sha256(payload).hexdigest()
+        if self.request_hashes is not None:
+            # Count incoming calls even when validation fails or the process exits.
+            self.request_hashes.append(request_sha256)
         request = pb.SendMessageRequest.FromString(payload)
         value = request.message.metadata.fields.get("claim_id")
         claim_id = value.string_value if value is not None else ""
@@ -52,6 +58,14 @@ class BookingService:
             await context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
                 "Missing claim_id in message metadata.",
+            )
+
+        # Older trials send only a claim ID. Durable submissions also bind the source.
+        digest = request.metadata.fields.get("receipt_manifest_sha256")
+        if digest is not None and digest.string_value != manifest_digest(SOURCE_RECEIPTS):
+            await context.abort(
+                grpc.StatusCode.FAILED_PRECONDITION,
+                "The submitter's receipts differ from the booking source.",
             )
 
         reply = await self.reporter.SendMessage(
@@ -103,9 +117,10 @@ async def booking_service(
     *,
     listen: str = "127.0.0.1:0",
     lose_next_reply: bool = False,
+    request_hashes: list[str] | None = None,
 ):
     async with grpc.aio.insecure_channel(reporter) as channel:
-        booking = BookingService(rpc.A2AServiceStub(channel), claims, lose_next_reply)
+        booking = BookingService(rpc.A2AServiceStub(channel), claims, lose_next_reply, request_hashes)
         server = grpc.aio.server()
         send_message = grpc.unary_unary_rpc_method_handler(
             booking.SendMessage,
