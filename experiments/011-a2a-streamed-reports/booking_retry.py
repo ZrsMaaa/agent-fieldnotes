@@ -25,13 +25,12 @@ from report_review import (
 )
 
 LIMIT_CENTS = 5800
-SEND_MESSAGE_METHOD = (
-    f"/{pb.DESCRIPTOR.services_by_name['A2AService'].full_name}/SendMessage"
-)
+A2A_SERVICE_NAME = pb.DESCRIPTOR.services_by_name["A2AService"].full_name
+SEND_MESSAGE_METHOD = f"/{A2A_SERVICE_NAME}/SendMessage"
 LOST_REPLY = "Injected reply loss after the booking commit."
 
 
-class BookingService(rpc.A2AServiceServicer):
+class BookingService:
     def __init__(
         self, reporter: rpc.A2AServiceStub, claims: Path, lose_next_reply: bool
     ):
@@ -42,9 +41,11 @@ class BookingService(rpc.A2AServiceServicer):
 
     async def SendMessage(
         self,
-        request: pb.SendMessageRequest,
+        payload: bytes,
         context: grpc.aio.ServicerContext,
     ) -> pb.SendMessageResponse:
+        request_sha256 = hashlib.sha256(payload).hexdigest()
+        request = pb.SendMessageRequest.FromString(payload)
         value = request.message.metadata.fields.get("claim_id")
         claim_id = value.string_value if value is not None else ""
         if not claim_id.strip():
@@ -79,12 +80,11 @@ class BookingService(rpc.A2AServiceServicer):
         except ValueError as error:
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(error))
 
-        payload = request.SerializeToString(deterministic=True)
         self.attempts.append(
             {
                 "claim_id": claim_id,
                 "message_id": request.message.message_id,
-                "request_sha256": hashlib.sha256(payload).hexdigest(),
+                "request_sha256": request_sha256,
                 "task_id": task_id,
                 "booking": outcome,
             }
@@ -107,7 +107,14 @@ async def booking_service(
     async with grpc.aio.insecure_channel(reporter) as channel:
         booking = BookingService(rpc.A2AServiceStub(channel), claims, lose_next_reply)
         server = grpc.aio.server()
-        rpc.add_A2AServiceServicer_to_server(booking, server)
+        send_message = grpc.unary_unary_rpc_method_handler(
+            booking.SendMessage,
+            response_serializer=pb.SendMessageResponse.SerializeToString,
+        )
+        service_handler = grpc.method_handlers_generic_handler(
+            A2A_SERVICE_NAME, {"SendMessage": send_message}
+        )
+        server.add_generic_rpc_handlers((service_handler,))
         port = server.add_insecure_port(listen)
         await server.start()
         try:

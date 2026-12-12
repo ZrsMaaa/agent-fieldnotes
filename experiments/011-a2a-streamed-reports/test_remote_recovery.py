@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import grpc
 from a2a.types import a2a_pb2 as pb, a2a_pb2_grpc as rpc
@@ -8,11 +9,18 @@ from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.struct_pb2 import Value
 
 from booking_crash import CLAIM_ID, CRASH_CODE
+from booking_retry import send_booking_bytes
 from claim_ledger import book_claim, ledger_totals
 from claim_status import lookup_claim
 from receipt_service import receipt_service, reconcile_claim
 from remote_recovery import run_remote_recovery
-from report_review import RPC_METADATA, RPC_TIMEOUT, SOURCE_RECEIPTS, Receipt
+from report_review import (
+    RPC_METADATA,
+    RPC_TIMEOUT,
+    SOURCE_RECEIPTS,
+    Receipt,
+    serve_expenses,
+)
 from test_claim_ledger import expense_task
 
 
@@ -27,8 +35,9 @@ class RemoteRecoveryTests(unittest.IsolatedAsyncioTestCase):
             Receipt("rail-104", 1000),
             Receipt("parking-4", 500),
         )
+        reordered = tuple(reversed(SOURCE_RECEIPTS))
         cases = (
-            ("before_commit", SOURCE_RECEIPTS, "not_found", 1, "confirmed"),
+            ("before_commit", reordered, "not_found", 1, "confirmed"),
             ("after_commit", SOURCE_RECEIPTS, "confirmed", 0, "confirmed"),
             ("after_commit", substituted, "conflict", 0, "conflict"),
         )
@@ -66,12 +75,48 @@ class RemoteRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         {"receipt_id": "meal-19", "cents": 2000}, original["receipts"]
                     )
 
-    async def test_retry_with_substituted_evidence_leaves_the_ledger_empty(self):
+    async def test_changed_client_evidence_blocks_retry_after_not_found(self):
         rail, meal, _, parking = SOURCE_RECEIPTS
         manifest = (rail, meal, Receipt("other-meal", 2000), parking)
-        with self.assertRaises(grpc.aio.AioRpcError) as rejected:
-            await run_remote_recovery(self.directory, "before_commit", manifest)
+        with patch(
+            "remote_recovery.send_booking_bytes", wraps=send_booking_bytes
+        ) as resend:
+            result = await run_remote_recovery(self.directory, "before_commit", manifest)
+        resend.assert_not_called()
+        self.assertEqual(
+            result["first_lookup"], {"claim_id": CLAIM_ID, "status": "not_found"}
+        )
+        self.assertEqual(
+            result["outcome"], {"claim_id": CLAIM_ID, "status": "conflict"}
+        )
+        self.assertEqual(result["retry_attempts"], [])
+        self.assertEqual(ledger_totals(self.directory / "claims.sqlite"), (0, 0))
+
+    async def test_retry_with_substituted_reporter_leaves_the_ledger_empty(self):
+        rail, meal, _, parking = SOURCE_RECEIPTS
+        manifest = (rail, meal, Receipt("other-meal", 2000), parking)
+        reporter_manifests = iter((SOURCE_RECEIPTS, manifest))
+
+        async def start_reporter(stack, _receipts):
+            return await serve_expenses(stack, next(reporter_manifests))
+
+        with patch("remote_recovery.serve_expenses", side_effect=start_reporter):
+            with self.assertRaises(grpc.aio.AioRpcError) as rejected:
+                await run_remote_recovery(
+                    self.directory, "before_commit", SOURCE_RECEIPTS
+                )
         self.assertEqual(rejected.exception.code(), grpc.StatusCode.FAILED_PRECONDITION)
+        self.assertEqual(ledger_totals(self.directory / "claims.sqlite"), (0, 0))
+
+    async def test_unreadable_ledger_stops_recovery_without_retry(self):
+        with (
+            patch("receipt_service.lookup_claim", side_effect=OSError("read failed")),
+            patch("remote_recovery.send_booking_bytes", wraps=send_booking_bytes) as resend,
+            self.assertRaises(grpc.aio.AioRpcError) as failed,
+        ):
+            await run_remote_recovery(self.directory, "before_commit", SOURCE_RECEIPTS)
+        self.assertEqual(failed.exception.code(), grpc.StatusCode.UNAVAILABLE)
+        resend.assert_not_called()
         self.assertEqual(ledger_totals(self.directory / "claims.sqlite"), (0, 0))
 
     async def test_wire_preserves_exact_cents_and_request_context(self):

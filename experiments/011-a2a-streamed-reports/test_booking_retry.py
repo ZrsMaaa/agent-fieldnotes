@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -15,7 +16,7 @@ from a2a.types import a2a_pb2 as pb
 from a2a.types import a2a_pb2_grpc as rpc
 
 import booking_retry
-from booking_retry import booking_service, run_booking_trial
+from booking_retry import booking_service, run_booking_trial, send_booking_bytes
 from claim_ledger import ledger_totals
 from report_review import RPC_METADATA, RPC_TIMEOUT, SOURCE_RECEIPTS, serve_expenses
 
@@ -65,6 +66,45 @@ class BookingRetryTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.control)) as control:
             rows = dict(control.execute("SELECT task_id, cents FROM task_bookings"))
         self.assertEqual(rows, {first["task_id"]: 5500, retry["task_id"]: 5500})
+
+    async def test_booking_hashes_the_received_protobuf_bytes(self):
+        message_bytes = pb.SendMessageRequest(
+            message=pb.Message(
+                role=pb.Role.ROLE_USER,
+                message_id="wire-message",
+                metadata={"claim_id": "wire-claim"},
+                parts=[pb.Part(text="Send the expense report.")],
+            ),
+        ).SerializeToString()
+        metadata_bytes = pb.SendMessageRequest(
+            metadata={"source": "wire-test"},
+        ).SerializeToString()
+        first_payload = message_bytes + metadata_bytes
+        second_payload = metadata_bytes + message_bytes
+        self.assertNotEqual(first_payload, second_payload)
+        self.assertEqual(
+            pb.SendMessageRequest.FromString(first_payload),
+            pb.SendMessageRequest.FromString(second_payload),
+        )
+
+        async with AsyncExitStack() as resources:
+            reporter = await serve_expenses(resources, SOURCE_RECEIPTS)
+            address, attempts = await resources.enter_async_context(
+                booking_service(reporter, self.claims)
+            )
+            first = await send_booking_bytes(address, first_payload)
+            second = await send_booking_bytes(address, second_payload)
+
+        self.assertEqual(
+            (first["booking"], second["booking"]), ("booked", "already_booked")
+        )
+        self.assertEqual(
+            [attempt["request_sha256"] for attempt in attempts],
+            [
+                hashlib.sha256(first_payload).hexdigest(),
+                hashlib.sha256(second_payload).hexdigest(),
+            ],
+        )
 
     async def test_reconcile_lost_reply_after_both_services_stop(self):
         claim_id = "expense-55"

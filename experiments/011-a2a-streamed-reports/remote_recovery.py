@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from booking_crash import CLAIM_ID, submit_until_exit
 from booking_retry import booking_service, send_booking_bytes
 from receipt_service import receipt_service, reconcile_claim
-from report_review import SOURCE_RECEIPTS, Receipt, serve_expenses
+from report_review import SOURCE_RECEIPTS, Receipt, receipt_amounts, serve_expenses
 
 
 async def run_remote_recovery(
@@ -20,6 +20,7 @@ async def run_remote_recovery(
     ledger = directory / "claims.sqlite"
     async with AsyncExitStack() as original:
         reporter = await serve_expenses(original, SOURCE_RECEIPTS)
+        submitted_receipt_amounts = receipt_amounts(SOURCE_RECEIPTS)
         payload, observed_exit = await submit_until_exit(reporter, ledger, boundary)
 
     # Start the read-only service after the original booking and reporting services stop.
@@ -28,13 +29,16 @@ async def run_remote_recovery(
         retry_attempts = []
         outcome = first_lookup
         if first_lookup["status"] == "not_found":
-            async with AsyncExitStack() as replacement:
-                reporter = await serve_expenses(replacement, expected_receipts)
-                address, retry_attempts = await replacement.enter_async_context(
-                    booking_service(reporter, ledger)
-                )
-                await send_booking_bytes(address, payload)
-            outcome = await reconcile_claim(reader, CLAIM_ID, expected_receipts)
+            if receipt_amounts(expected_receipts) != submitted_receipt_amounts:
+                outcome = {"claim_id": CLAIM_ID, "status": "conflict"}
+            else:
+                async with AsyncExitStack() as replacement:
+                    reporter = await serve_expenses(replacement, SOURCE_RECEIPTS)
+                    address, retry_attempts = await replacement.enter_async_context(
+                        booking_service(reporter, ledger)
+                    )
+                    await send_booking_bytes(address, payload)
+                outcome = await reconcile_claim(reader, CLAIM_ID, expected_receipts)
     return {
         "exit": observed_exit,
         "submitted_sha256": hashlib.sha256(payload).hexdigest(),
