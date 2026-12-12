@@ -137,3 +137,28 @@ python -m unittest -v test_booking_retry.BookingRetryTests.test_reconcile_lost_r
 python booking_crash.py
 python -m unittest -v test_booking_crash
 ```
+
+### 由提交方远程核对回执
+
+客户端收到 `UNAVAILABLE` 时还没有任务 ID。它保留了原报销单号、请求字节和自己的凭证清单。等原记账进程退出、报告服务关闭后，提交方调用 `await reconcile_claim(address, claim_id, expected_receipts)`。这个调用通过 A2A `SendMessage` 把报销单号发给只读打开 SQLite 账本的回执 Agent。凭证清单留在客户端，用来逐张比对回执中的编号和整数分，凭证顺序可以不同。
+
+| 服务退出时点与提交方持有的凭证 | 首次远程查询 | 重发记账请求 | 提交方的最终结果 |
+| --- | --- | ---: | --- |
+| 提交前退出，持有原始四张凭证 | `not_found` | 1 次 | `confirmed`，5500 分 |
+| 提交后退出，持有原始四张凭证 | `confirmed` | 0 次 | `confirmed`，5500 分 |
+| 提交后退出，持有另一张同额餐票 | `conflict` | 0 次 | `conflict` |
+
+运行 `python remote_recovery.py` 会用三个独立账本回放上表。第三组的两份清单都是四张凭证、合计 5500 分，区别只在一张 2000 分餐票的编号。只有第一组启动替代记账服务，重发原来的 protobuf 字节，再向回执 Agent 查一次。替代记账服务在解码前计算请求体的 SHA-256，测试会将它与原始请求的摘要比对。三组最终账本各有一笔 5500 分的记录。
+
+提交方在首次发送时把凭证编号和对应的整数分保存在内存中。查询返回 `not_found` 后，它还要核对当前清单与这份快照，编号和金额都一致才重发。原报告服务和替代报告服务都从实验的固定数据源取票。测试另行覆盖了两种换票情况。若提交前退出且客户端清单已换票，客户端报告 `conflict`，不重发。若重发时替代报告服务换了票，记账服务返回 `FAILED_PRECONDITION`。这两种情况下账本都保持为空。
+
+`not_found` 表示查询时在可读账本里查不到已提交记录。实验在原写入进程退出后查询，重试仍沿用同一报销单号。账本打不开时，回执服务返回 gRPC `UNAVAILABLE`，客户端结束本次恢复。回执中出现其他单号、重复凭证或与明细不符的总额，也会使核对失败。
+
+金额在结构化消息中使用十进制字符串，因为 protobuf `Value` 用双精度浮点数表示 JSON 数字。客户端核对时把字符串解析为整数分。本机服务使用合成凭证，监听回环地址。
+
+使用本实验的 Python 3.12 环境运行。输出包含进程退出位置、首次查询、替代记账服务实际收到的提交和最终核对结果。[只读服务与提交方核对逻辑](receipt_service.py) · [故障回放](remote_recovery.py)
+
+```shell
+python remote_recovery.py
+python -m unittest -v test_remote_recovery
+```
