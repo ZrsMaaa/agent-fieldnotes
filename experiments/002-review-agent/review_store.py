@@ -149,11 +149,12 @@ class ReviewStore:
             if db.execute("SELECT target FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] != encoded:
                 raise ValueError("The task already has a different target")
 
-    def submit(self, task_id, expected_revision, candidate, *, claim_token=None):
+    def submit(self, task_id, expected_revision, candidate, *, claim_token=None, require_pending=False):
         """Append to the expected head, or replay the receipt for the same append.
 
         A claimed draft requires its current, unexpired token for a new append.
         A retry of a committed append can still recover the original receipt.
+        With require_pending, only replace a still-unreviewed head, even on retry.
         """
         if not _nonnegative_sqlite_integer(expected_revision) or expected_revision == 2**63 - 1:
             raise ValueError("expected_revision must be a nonnegative incrementable SQLite integer")
@@ -161,6 +162,8 @@ class ReviewStore:
         revision = expected_revision + 1
         with self._write() as db:
             target, head, _, decision, _ = _head(db, task_id)
+            if require_pending and (head != expected_revision or decision is not None):
+                raise ValueError(f"Cannot replace revision {expected_revision}: it is no longer pending")
             existing = db.execute("SELECT candidate FROM revisions WHERE task_id = ? AND revision = ?",
                                   (task_id, revision)).fetchone()
             if existing is not None:
