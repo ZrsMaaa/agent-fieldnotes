@@ -49,6 +49,39 @@ python -m unittest -v test_checkpoint_handoff
 
 本实验使用 LangGraph 1.2.14 和 SQLite 检查点包 3.2.0，覆盖一个审核库对应一个支持幂等写入的归档库。同步检查点保证进入下一步前持久化图状态；邮件、支付及其他远程服务能否安全重试，还取决于接收端如何处理同一业务请求。这是上游文档明确描述的恢复行为。[实验脚本](checkpoint_recovery.py) · [LangGraph 重试与幂等](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#retry-boundaries-and-idempotency) · [检查点持久化模式](https://docs.langchain.com/oss/python/langgraph/checkpointers#durability-modes)
 
+### 回退工作流时保留审核意见
+
+复核员用 ClaimCheck 对照苹果 2024 财报，批准引用全年营收 391,035 百万美元的第一稿。发布进程通过 DBOS 收到批准，随后模拟发布端离线，工作流进入失败状态。我们分别保留原稿，或让取数员在工作流失败后、原进程退出前再交一稿，把第四季度的 94,930 百万美元写成全年。后一种情况下，复核员立即发出第二稿的退回意见。这条消息还没被读取。
+
+第一个进程正常退出后，接班进程只从本地数据库读工作流历史和稿件，复核员不再发消息。每行包含原稿和换稿两种情况，各跑一次。表中“发布”表示审核库保存了已接受的答案。
+
+| 回退位置和消息策略 | 只有第一稿 | 发布端离线期间交了第二稿 |
+| --- | --- | --- |
+| 从第一次接收开始，默认删除 | 未收到批准，等待复核 | 两条都没收到，第二稿等待复核 |
+| 从发布失败步骤开始，默认删除 | 复用已记录的批准，发布第一稿 | 第一稿的批准已过期，第二稿仍在等待复核 |
+| 从第一次接收开始，开启 `keep_messages=True` | 重读批准，发布第一稿 | 先判定第一稿的批准已过期，再退回第二稿 |
+
+前两行在 DBOS 3.7.0 和 [Python PR #1010 的固定提交](https://github.com/ZrsMaaa/dbos-transact-py/commit/26dc5fbf8e052d3e5caa9ce7fc5dbfce4e638843) 上结果相同。第三行使用该提交新增的选项。回退到接收之后可以复用第一次接收的结果，但默认策略仍会清掉所有未读消息。开启保留后，DBOS 负责让消息重新可读，`ReviewStore.decide` 再按原票的任务号、版本和内容判断是否有效。六组中，只有原稿未变且批准可用时才发布，引用单元格都是 `net-sales-3`。
+
+在本目录用 Python 3.12 和独立虚拟环境复跑。输出列出收到的版本、逐条处理结果、当前稿状态和发布单元格。先用发布版跑四组。
+
+```shell
+python -m pip install dbos==3.7.0
+python dbos_recovery.py
+python -m unittest -v test_dbos_recovery
+```
+
+再用相同依赖换装固定提交，跑六组。源码归档不带 Git 标签，构建时需要指定本地版本名。以下为 Bash 命令，使用 PowerShell 时将第一行换成 `$env:PDM_BUILD_SCM_VERSION = "0.0.0+g26dc5fb"`。
+
+```bash
+export PDM_BUILD_SCM_VERSION=0.0.0+g26dc5fb
+python -m pip install --no-deps "dbos @ https://github.com/ZrsMaaa/dbos-transact-py/archive/26dc5fbf8e052d3e5caa9ce7fc5dbfce4e638843.tar.gz"
+python dbos_recovery.py
+python -m unittest -v test_dbos_recovery
+```
+
+实验使用本地 SQLite、固定财报和规则复核。第一轮故障发生在写入审核决定之前，未模拟发布成功后进程突然退出。使用的 DBOS Python SDK 采用 MIT 许可。[上游源码](https://github.com/dbos-inc/dbos-transact-py) · [问题 #1008](https://github.com/dbos-inc/dbos-transact-py/issues/1008) · [修复提案 #1010](https://github.com/dbos-inc/dbos-transact-py/pull/1010) · [实验脚本](dbos_recovery.py) · [黑盒测试](test_dbos_recovery.py)
+
 ### 两份审批逆序到达
 
 两份草稿回答同一个问题：苹果 FY2024 全年净销售额是多少？`draft_a` 引用全年列，回答 391.035 十亿美元。`draft_b` 引用了第四季度的 94.930 十亿美元，也把它标成全年。两个 LangGraph 节点同时暂停审批，各自获得一个 interrupt ID。ClaimCheck 根据报表证据生成两条决定，实验让它们按与待审列表相反的顺序送达。
