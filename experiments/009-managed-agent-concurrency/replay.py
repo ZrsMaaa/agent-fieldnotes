@@ -3,13 +3,14 @@
 import argparse
 import json
 import re
-from importlib.metadata import version
+from ast import literal_eval
 from pathlib import Path
 from threading import Event
 from typing import ClassVar
 
-from smolagents import ChatMessage, Model, Tool, ToolCallingAgent
+from smolagents import ChatMessage, Model, Tool, ToolCallingAgent, __version__
 from smolagents.agents import ToolOutput
+from smolagents.memory import FinalAnswerStep
 from smolagents.models import (
     ChatMessageToolCall,
     ChatMessageToolCallFunction,
@@ -18,6 +19,7 @@ from smolagents.models import (
 
 YEARS = (2024, 2023)
 MODES = ("serial_shared", "parallel_shared", "parallel_distinct", "parallel_factory")
+SOURCE = Path(__file__).resolve().parent.parent / "006-claim-check" / "apple.json"
 
 
 def replay_cells(path):
@@ -129,15 +131,27 @@ class LookupModel(Model):
 
 
 class ManagerModel(Model):
-    def __init__(self, names):
+    def __init__(self, workers_by_year):
         super().__init__(model_id="offline-manager")
-        self.names = names
-        self.received_cells = []
+        self.workers_by_year = workers_by_year
+        self.received_cells = {}
 
     def generate(self, messages, **kwargs):
         observation = latest_text(messages, MessageRole.TOOL_RESPONSE)
         if observation:
-            self.received_cells = extract_cells(observation)
+            calls = latest_text(messages, MessageRole.TOOL_CALL)
+            # smolagents renders its tool-call list as a Python literal in this message.
+            parsed_calls = (
+                literal_eval(calls.removeprefix("Calling tools:\n")) if calls else []
+            )
+            call_ids = [item.get("id") for item in parsed_calls]
+            reported_cells = extract_cells(observation)
+            if all(call_ids) and len(set(call_ids)) == len(call_ids) == len(
+                reported_cells
+            ):
+                self.received_cells = dict(zip(call_ids, reported_cells, strict=True))
+            else:
+                self.received_cells = None
             return answer(call("finish", "final_answer", answer=observation))
         return answer(
             *(
@@ -146,47 +160,50 @@ class ManagerModel(Model):
                     name,
                     task=f"Look up revenue for requested_fiscal_year={year}",
                 )
-                for year, name in zip(YEARS, self.names, strict=True)
+                for year, name in self.workers_by_year.items()
             )
         )
 
 
-class Manager(ToolCallingAgent):
+class ScheduledLookup(ToolCallingAgent):
     def __init__(self, schedule, **kwargs):
         super().__init__(**kwargs)
         self.schedule = schedule
 
-    def execute_tool_call(self, tool_name, arguments):
-        if (
-            self.schedule.enabled
-            and tool_name != "final_answer"
-            and requested_year(arguments["task"]) == YEARS[1]
-        ):
+    def __call__(self, task, **kwargs):
+        if self.schedule.enabled and requested_year(task) == YEARS[1]:
             self.schedule.wait(self.schedule.a_started, "second delegation")
             try:
-                return super().execute_tool_call(tool_name, arguments)
+                return super().__call__(task, **kwargs)
             finally:
                 self.schedule.b_returned.set()
-        return super().execute_tool_call(tool_name, arguments)
+        return super().__call__(task, **kwargs)
 
 
 def extract_cells(report):
     return [json.loads(match) for match in re.findall(r"CELL=(\{[^\n]*?\})", report)]
 
 
-def run_case(mode, cells, delegate_class=None):
-    if mode not in MODES or set(cells) != set(YEARS):
+def collect_case(mode, cells, delegate_class=None, *, on_worker_final=None):
+    """Return the stream and model input maps, with None for an unpairable map."""
+    if mode not in ("single", *MODES) or set(cells) != set(YEARS):
         raise ValueError("Unknown mode or missing source cells")
-    schedule = Schedule(enabled=mode != "serial_shared")
-    names = ["lookup", "lookup_other" if mode == "parallel_distinct" else "lookup"]
+    schedule = Schedule(enabled=mode.startswith("parallel_"))
+    workers = {YEARS[0]: "lookup"}
+    if mode != "single":
+        workers[YEARS[1]] = "lookup_other" if mode == "parallel_distinct" else "lookup"
     description = "Find the annual revenue source cell for a requested year."
 
     def make_child(name="lookup"):
-        return ToolCallingAgent(
+        return ScheduledLookup(
+            schedule,
             name=name,
             description=description,
             tools=[AvailableYears(cells), ReadRevenue(cells)],
             model=LookupModel(schedule),
+            step_callbacks={FinalAnswerStep: on_worker_final}
+            if on_worker_final is not None
+            else None,
             max_steps=12,
             verbosity_level=-1,
         )
@@ -200,14 +217,13 @@ def run_case(mode, cells, delegate_class=None):
             delegate_class = IsolatedDelegate
         tools.append(
             delegate_class(
-                name=names[0], description=description, make_agent=make_child
+                name="lookup", description=description, make_agent=make_child
             )
         )
     else:
-        children = [make_child(name) for name in dict.fromkeys(names)]
-    model = ManagerModel(names)
-    manager = Manager(
-        schedule,
+        children = [make_child(name) for name in dict.fromkeys(workers.values())]
+    model = ManagerModel(workers)
+    manager = ToolCallingAgent(
         tools=tools,
         managed_agents=children,
         model=model,
@@ -216,12 +232,26 @@ def run_case(mode, cells, delegate_class=None):
         verbosity_level=-1,
     )
     observed = {}
-    for output in manager.run("Look up both annual revenue cells.", stream=True):
+    stream_valid = True
+    for output in manager.run(
+        "Look up the requested annual revenue cells.", stream=True
+    ):
         if isinstance(output, ToolOutput) and not output.is_final_answer:
-            (cell,) = extract_cells(output.observation)
-            observed[output.id] = cell
-    # The release appends tool observations to the manager's memory in sorted call-ID order.
-    if model.received_cells != [observed[key] for key in sorted(observed)]:
+            receipt_cells = extract_cells(output.observation)
+            if not output.id or output.id in observed or len(receipt_cells) != 1:
+                stream_valid = False
+            else:
+                observed[output.id] = receipt_cells[0]
+    return (observed if stream_valid else None), model.received_cells
+
+
+def run_case(mode, cells, delegate_class=None, *, on_worker_final=None):
+    observed, received = collect_case(
+        mode, cells, delegate_class, on_worker_final=on_worker_final
+    )
+    if observed is None or received is None:
+        raise ValueError("Parent tool call IDs and cells cannot be paired one-to-one")
+    if received != observed:
         raise AssertionError(
             "Parent model input differs from the stream of parent tool outputs"
         )
@@ -233,9 +263,7 @@ def main():
     parser.add_argument(
         "--source",
         type=Path,
-        default=Path(__file__).resolve().parent.parent
-        / "006-claim-check"
-        / "apple.json",
+        default=SOURCE,
     )
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--mode", choices=MODES, action="append")
@@ -256,7 +284,7 @@ def main():
     print(
         json.dumps(
             {
-                "smolagents": version("smolagents"),
+                "smolagents": __version__,
                 "repeats_per_mode": args.repeat,
                 "parent_receipts": summary,
             },

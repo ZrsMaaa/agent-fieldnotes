@@ -53,3 +53,28 @@ python replay.py --repeat 5
 ```
 
 单元测试检查一轮传入的 `source_cell` 是否会留在下一轮。重放程序比较串行共享、并行共享、并行独立和并行工厂四种情况。每个调用的工具结果及父模型下一步收到的报告都必须与对应财年一致。共享 Agent 的并行对照预期重现错配，以便检测当前行为是否变化。复跑次数用于检查这条路由在指定环境中的行为，无法据此估计其他应用的出错频率。[可运行示例](replay.py)
+
+## 候选修复能否保留子 Agent 的完成回调
+
+应用可以通过 `FinalAnswerStep` 回调记录每项取数任务的最终答案。要验收一个候选版本，运行以下命令。第一条验证每次新建子 Agent 的方式。第二条检查两次并行委派共用同一个子 Agent 的结果，在 1.26.0 上预期退出码为 1。
+
+```shell
+python audit.py --mode parallel_factory
+python audit.py --mode parallel_shared
+```
+
+省略 `--mode` 可运行全部五组对照。[验收脚本](audit.py) 在 JSON 中分别报告两项检查，任一项失败时以 1 退出。
+
+- `receipts_match_requests` 按调用 ID 核对父模型下一轮读到的报告（`parent_model_input`）、工具流回执（`parent_receipts`）和财报来源。三处的完整单元格必须一致。
+- `callbacks_match_receipts` 要求每个请求恰好收到一次完成回调，且 `step.output` 中的单元格与该请求的流式回执一致。回调从当时的 `agent.task` 读取财年，本例中每个财年对应唯一的父调用 ID。即使某个请求的回执和回调都缺失，这项检查也会失败。
+
+如果某条记录缺少调用 ID、同一 ID 重复出现，或 ID 与单元格的数量不符，对应的映射显示为 `null`。如果只有父模型读到的两个 ID 对调，第一项检查失败，第二项仍可通过。一次回调未能提供唯一可解析的单元格时，`worker_final_answers` 中该次记录为 `null`，父端回执仍可核对。
+
+| smolagents 版本 | 同一子 Agent 并行取数 | 两个不同子 Agent 同批取数 |
+| --- | --- | --- |
+| 发布版 1.26.0、上游主线 `cc46784`、候选补丁的父提交 `d977b06` | 两份报告都返回 FY2023，两次回调也都记录在 FY2023 任务下 | 报告正确，两个任务各收到一次回调 |
+| wingding12 的候选补丁 `bdb6fa6` | 两份报告各自返回正确财年，收到 0 次回调 | 报告正确，收到 0 次回调 |
+
+上述四个源码或发布版本各跑了五种模式，每种模式按指定时序复跑 20 批，读数均一致。候选补丁上，父 Agent 单独委派一次时收到 1 次回调。同一步发出两个委派，即使限制为一个执行线程，仍收到 0 次。使用每次新建子 Agent 的工具时，两个任务各收到 1 次。该补丁为同批委派复制子 Agent 时新建了回调注册表，其中只注册了监控回调。[上游主线](https://github.com/huggingface/smolagents/tree/cc4678498680a31d22755137c40b4d62e78c2ff1) · [候选补丁与父提交的差异](https://github.com/huggingface/smolagents/compare/d977b068ff0f71a6ac1fcc6cd1a22b3480e160cd...bdb6fa6fe9a95768c183bef2f7ce625f08b61a0b) · [上游 PR #1957](https://github.com/huggingface/smolagents/pull/1957)
+
+复验某个源码提交时，在装好本例依赖的环境中把 `PYTHONPATH` 指向该提交的 `src` 目录。可先运行 `python -c "import smolagents; print(smolagents.__file__)"` 确认加载路径。父提交和补丁提交的包版本号都是 `1.25.0.dev0`，需要用 Git 提交号区分。
