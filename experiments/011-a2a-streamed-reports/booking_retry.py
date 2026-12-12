@@ -116,8 +116,8 @@ async def booking_service(
             await server.stop(0)
 
 
-async def _send_wire(address: str, payload: bytes) -> dict:
-    # The raw unary callable sends these exact protobuf bytes on both client channels.
+async def send_booking_bytes(address: str, payload: bytes) -> dict:
+    """Send the serialized request without rebuilding it on retry."""
     async with grpc.aio.insecure_channel(
         address, options=(("grpc.enable_retries", 0),)
     ) as channel:
@@ -198,7 +198,7 @@ async def run_booking_trial(
         first_service = booking_service(reporter, claims, lose_next_reply=True)
         async with first_service as (address, first_attempts):
             try:
-                await _send_wire(address, payload)
+                await send_booking_bytes(address, payload)
             except grpc.aio.AioRpcError as error:
                 if (
                     error.code() != grpc.StatusCode.UNAVAILABLE
@@ -215,7 +215,7 @@ async def run_booking_trial(
         receipt = await asyncio.to_thread(lookup_claim, claims, claim_id)
         restarted = booking_service(reporter, claims, listen=address)
         async with restarted as (retry_address, retry_attempts):
-            retry_client = await _send_wire(retry_address, payload)
+            retry_client = await send_booking_bytes(retry_address, payload)
         attempts = first_attempts + retry_attempts
         control_totals, reviewed_cents = await _task_id_control(
             reporter,

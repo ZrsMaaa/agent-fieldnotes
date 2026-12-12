@@ -81,11 +81,10 @@ async def _start_worker(reporter: str, ledger: Path, boundary: str):
             await process.wait()
 
 
-async def run_crash_trial(directory: Path, boundary: str) -> dict:
-    """Crash one booking process at the chosen boundary and resend in a fresh process."""
+async def submit_until_exit(reporter: str, ledger: Path, boundary: str) -> tuple[bytes, dict]:
+    """Send one booking request and observe the process exit before the client gets a reply."""
     if boundary not in BOUNDARIES:
         raise ValueError(f"Unknown transaction boundary: {boundary!r}")
-    ledger = directory / "claims.sqlite"
     if ledger.exists():
         raise FileExistsError(ledger)
     claim_ledger.ledger_totals(ledger)
@@ -98,34 +97,40 @@ async def run_crash_trial(directory: Path, boundary: str) -> dict:
         )
     ).SerializeToString(deterministic=True)
 
+    async with _start_worker(reporter, ledger, boundary) as (address, crashed):
+        try:
+            await booking_retry.send_booking_bytes(address, payload)
+        except grpc.aio.AioRpcError as error:
+            if error.code() != grpc.StatusCode.UNAVAILABLE:
+                raise
+            first_status = error.code().name
+        else:
+            raise RuntimeError("The crashed server returned a booking reply.")
+        exit_code = await asyncio.wait_for(crashed.wait(), timeout=RPC_TIMEOUT)
+        marker = await asyncio.wait_for(crashed.stdout.readline(), timeout=RPC_TIMEOUT)
+        if exit_code != CRASH_CODE or not marker:
+            raise RuntimeError(f"Expected an injected exit, got {exit_code}.")
+        evidence = json.loads(marker)
+        if evidence["boundary"] != boundary:
+            raise RuntimeError(f"The worker exited at {evidence['boundary']!r}.")
+    return payload, {"code": exit_code, "client_status": first_status, **evidence}
+
+
+async def run_crash_trial(directory: Path, boundary: str) -> dict:
+    """Crash one booking process at the chosen boundary and resend in a fresh process."""
+    ledger = directory / "claims.sqlite"
     async with AsyncExitStack() as resources:
         reporter = await serve_expenses(resources, SOURCE_RECEIPTS)
-        async with _start_worker(reporter, ledger, boundary) as (address, crashed):
-            try:
-                await booking_retry._send_wire(address, payload)
-            except grpc.aio.AioRpcError as error:
-                if error.code() != grpc.StatusCode.UNAVAILABLE:
-                    raise
-                first_status = error.code().name
-            else:
-                raise RuntimeError("The crashed server returned a booking reply.")
-            exit_code = await asyncio.wait_for(crashed.wait(), timeout=RPC_TIMEOUT)
-            marker = await asyncio.wait_for(crashed.stdout.readline(), timeout=RPC_TIMEOUT)
-            if exit_code != CRASH_CODE or not marker:
-                raise RuntimeError(f"Expected an injected exit, got {exit_code}.")
-            evidence = json.loads(marker)
-            if evidence["boundary"] != boundary:
-                raise RuntimeError(f"The worker exited at {evidence['boundary']!r}.")
-
+        payload, observed_exit = await submit_until_exit(reporter, ledger, boundary)
         before_retry = lookup_claim(ledger, CLAIM_ID)
         async with _start_worker(reporter, ledger, "none") as (address, restarted):
-            retry = await booking_retry._send_wire(address, payload)
+            retry = await booking_retry.send_booking_bytes(address, payload)
         if restarted.returncode != 0:
             raise RuntimeError(f"The restarted worker exited with code {restarted.returncode}.")
 
     count, total = claim_ledger.ledger_totals(ledger)
     return {
-        "exit": {"code": exit_code, "client_status": first_status, **evidence},
+        "exit": observed_exit,
         "before_retry": before_retry,
         "retry": retry,
         "after_retry": lookup_claim(ledger, CLAIM_ID),

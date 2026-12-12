@@ -1,6 +1,7 @@
 """Review a streamed expense report through two independent A2A gRPC clients."""
 
 import asyncio
+from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -84,20 +85,26 @@ def _receipt_id(part: pb.Part) -> str:
     return value.string_value if value is not None else ""
 
 
+def receipt_amounts(receipts: Iterable[Receipt]) -> dict[str, int]:
+    """Index a nonempty manifest by its unique receipt IDs."""
+    amounts = {}
+    for receipt in receipts:
+        key = getattr(receipt, "receipt_id", None)
+        if not isinstance(key, str) or not key.strip() or key in amounts:
+            raise ValueError("The source must have a unique, nonempty ID for each receipt.")
+        cents = getattr(receipt, "cents", None)
+        if type(cents) is not int or cents < 0:
+            raise ValueError(f"Invalid source amount for receipt {key!r}.")
+        amounts[key] = cents
+    if not amounts:
+        raise ValueError("The source contains no receipts.")
+    return amounts
+
+
 def _match_receipts(
     report: pb.Artifact, rows: list[int], source_receipts: tuple[Receipt, ...]
 ) -> None:
-    remaining = {}
-    for receipt in source_receipts:
-        key = receipt.receipt_id
-        if not isinstance(key, str) or not key.strip() or key in remaining:
-            raise ValueError("The source must have a unique, nonempty ID for each receipt.")
-        if type(receipt.cents) is not int or receipt.cents < 0:
-            raise ValueError(f"Invalid source amount for receipt {key!r}.")
-        remaining[key] = receipt.cents
-    if not remaining:
-        raise ValueError("The source contains no receipts.")
-
+    remaining = receipt_amounts(source_receipts)
     for part, amount in zip(report.parts, rows, strict=True):
         key = _receipt_id(part)
         if not key:
