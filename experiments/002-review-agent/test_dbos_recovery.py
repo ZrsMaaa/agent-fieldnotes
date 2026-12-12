@@ -4,11 +4,23 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 @unittest.skipUnless(find_spec("dbos"), "requires the DBOS experiment dependencies")
 class DBOSRecoveryTests(unittest.TestCase):
+    def test_recovery_does_not_resend_decisions(self):
+        from dbos import DBOS
+        from dbos_recovery import run
+
+        # The initial sender runs in a spawned interpreter. Only the recovering
+        # process sees this spy, including any send after a result is recorded.
+        with TemporaryDirectory() as tmp, patch.object(DBOS, "send", wraps=DBOS.send) as resend:
+            run(Path(tmp))
+        resend.assert_not_called()
+
     def test_replayed_reviews_stay_with_their_original_revision(self):
         from dbos import DBOS
 
