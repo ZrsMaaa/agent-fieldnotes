@@ -2,12 +2,14 @@ name: LlamaIndex review joins
 on:
   push:
     paths:
+      - "experiments/002-review-agent/review_store.py"
       - "experiments/010-correlated-reviews/**"
       - "experiments/006-claim-check/**"
       - "claimcheck/**"
       - ".github/workflows/workflow-review-joins.yml"
   pull_request:
     paths:
+      - "experiments/002-review-agent/review_store.py"
       - "experiments/010-correlated-reviews/**"
       - "experiments/006-claim-check/**"
       - "claimcheck/**"
@@ -34,3 +36,4 @@ jobs:
       - run: python -m unittest discover -v
       - run: python review_join.py --matrix
       - run: python receipt_trials.py
+      - run: python ticket_trials.py

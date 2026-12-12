@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -38,6 +39,63 @@ class ReceiptStoreTests(unittest.TestCase):
 
         ReviewReceipts(self.path).record("draft", 5, "amount", True)
         self.assertEqual(reader.status(), [row("draft", 5, [True], [], "pending")])
+
+    def test_legacy_database_stays_readable_without_sharing_votes_with_bound_drafts(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""
+                CREATE TABLE review_receipts (
+                    task_id BLOB NOT NULL, revision TEXT NOT NULL,
+                    role TEXT NOT NULL, passed INTEGER NOT NULL,
+                    PRIMARY KEY (task_id, revision, role, passed)
+                ) WITHOUT ROWID
+            """)
+            db.execute("INSERT INTO review_receipts VALUES (?, '0x1', 'amount', 1)", (b"draft",))
+        before = self.path.read_bytes()
+        reader = ReviewReceipts(self.path, create=False)
+        legacy = row("draft", 1, [True], [], "pending")
+        self.assertEqual(reader.status(), [legacy])
+        self.assertEqual(self.path.read_bytes(), before)
+
+        store = ReviewReceipts(self.path)
+        digest = "a" * 64
+        store.record("draft", 1, "period", True, digest=digest)
+        self.assertEqual(reader.status(), [
+            legacy, {**row("draft", 1, [], [True], "pending"), "digest": digest},
+        ])
+        store.record("draft", 1, "period", False)
+        store.record("draft", 1, "amount", True, digest=digest)
+        self.assertEqual(reader.status(), [
+            row("draft", 1, [True], [False], "revise"),
+            {**row("draft", 1, [True], [True], "publish"), "digest": digest},
+        ])
+
+    def test_digest_must_be_a_lowercase_sha256_hex_string(self):
+        store = ReviewReceipts(self.path)
+        for digest in ("", "A" * 64, "0" * 63, "0" * 65, "f" * 64 + "\n", "ａ" * 64, b"0" * 64, 0):
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                store.record("draft", 1, "amount", True, digest=digest)
+        self.assertEqual(store.status(), [])
+
+    def test_concurrent_redelivery_and_conflict_stay_with_their_digests(self):
+        first, second = "1" * 64, "2" * 64
+        votes = [
+            (second, "period", True), (first, "amount", True), (first, "amount", False),
+            (second, "period", True), (second, "amount", False), (first, "period", True),
+        ]
+        ready = Barrier(len(votes), timeout=10)
+
+        def deliver(vote):
+            digest, role, passed = vote
+            store = ReviewReceipts(self.path)
+            ready.wait()
+            store.record("draft", 1, role, passed, digest=digest)
+
+        with ThreadPoolExecutor(max_workers=len(votes)) as pool:
+            list(pool.map(deliver, votes))
+        self.assertEqual(ReviewReceipts(self.path, create=False).status(), [
+            {**row("draft", 1, [False, True], [True], "conflict"), "digest": first},
+            {**row("draft", 1, [False], [True], "revise"), "digest": second},
+        ])
 
     def test_rejection_needs_both_reviewers_before_requesting_revision(self):
         store = ReviewReceipts(self.path)
