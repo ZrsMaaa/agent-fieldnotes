@@ -88,10 +88,11 @@ class ReviewWorkflow(Workflow):
         self._receipts: ReviewReceipts | None = None
 
     @step
-    async def start(self, ctx: Context, ev: BeginReviews) -> AmountReview | PeriodReview | Boundary:
+    async def start(self, ctx: Context, ev: BeginReviews) -> AmountReview | PeriodReview | Boundary | None:
         for review in ev.initial:
             ctx.send_event(review)
-        return Boundary()
+        # A returned event can overtake reviews queued with send_event.
+        ctx.send_event(Boundary())
 
     @step(num_workers=1)
     async def collect(self, ctx: Context, ev: AmountReview | PeriodReview | Boundary) -> StopEvent | None:
