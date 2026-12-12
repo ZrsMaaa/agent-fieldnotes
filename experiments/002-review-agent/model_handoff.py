@@ -2,24 +2,27 @@
 
 import argparse
 import asyncio
-from contextlib import closing
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import sys
+from contextlib import closing
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
-from model_call_journal import MissingOriginalEvidence, ModelCallJournal, UncertainModelCall
+from model_call_journal import (
+    MissingOriginalEvidence,
+    ModelCallJournal,
+    UncertainModelCall,
+)
 from review_store import ReviewStore
 from revision_worker import finish_store_write, run_revision
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from claimcheck import verify
-
 
 REVIEW = """Review the candidate against the original target and the supplied financial table.
 Return one JSON object with decision (accept or revise) and feedback (a short, specific reason).
@@ -36,6 +39,10 @@ def canonical(obj):
 GATEWAY = "https://ai.semi-tech.com/v1/chat/completions"
 TASK = "apple-annual-sales"
 LEGACY_TABLE_SHA256 = "1ab4c4c7af8e0de9555ac7a485f4cecc0f20acf7daa9e8f504298afc8ac3abc0"
+
+
+class RevisionUnavailable(RuntimeError):
+    """Another worker owns the returned draft or has already replaced it."""
 
 
 def completion_body(model, role, request):
@@ -86,7 +93,7 @@ async def revise_returned(store, task_id, expected_revision, table, call, *, mod
 
     async def generate(job):
         if journal is None:
-            return await call("researcher", request_for(job))
+            return await call("researcher", json.loads(canonical(request_for(job))))
         if job["attempt"] is None:
             return job["answer"]
         answer = await call("researcher", job["payload"])
@@ -98,7 +105,8 @@ async def revise_returned(store, task_id, expected_revision, table, call, *, mod
 
 
 async def review_ticket(ticket, table, call):
-    payload = {"target": ticket["target"], "table": table, "candidate": ticket["candidate"]}
+    # A callback can normalize its own table without changing ClaimCheck's evidence.
+    payload = {"target": ticket["target"], "table": json.loads(canonical(table)), "candidate": ticket["candidate"]}
     reply = await call("reviewer", payload)
     if reply.get("decision") not in ("revise", "accept") or not isinstance(reply.get("feedback"), str):
         raise ValueError("Malformed model review")
@@ -185,11 +193,31 @@ async def trial(db, call, *, model=None, provider=GATEWAY, table=None):
     return {"decisions": decisions, "final": db.result(task)}
 
 
+async def _resume_review(store, ticket, table, call):
+    revision = ticket["revision"]
+    # An idempotent submit can return a historical receipt.
+    if store.pending(TASK) != ticket:
+        raise ValueError(f"Cannot review revision {revision}: it is no longer pending")
+    reviewed = await review_ticket(ticket, table, call)
+    outcome = apply_review(store, table, reviewed)["store"]
+    if outcome not in ("published", "revise", "duplicate"):
+        raise ValueError(f"Review of revision {revision} was rejected: {outcome}")
+    state = store.result(TASK)
+    if state["revision"] != revision:
+        raise ValueError(f"Task advanced past reviewed revision {revision}")
+    return state
+
+
 async def resume_trial(store, call, model, retry_attempt):
+    """Resume the observed draft, allowing at most one researcher replacement."""
     state = store.result(TASK)
     if state["status"] == "published":
         return state
-    pending = store.pending(TASK)
+    pending = None
+    if state["status"] == "awaiting_review":
+        pending = store.pending(TASK)
+        if pending is None or pending["revision"] != state["revision"]:
+            raise ValueError(f"Task changed while resuming revision {state['revision']}")
     journal = ModelCallJournal(store.path)
     try:
         table = journal.original_evidence(TASK)
@@ -208,19 +236,21 @@ async def resume_trial(store, call, model, retry_attempt):
     if pending and pending["revision"] == 1 and pending["candidate"] == fixture("correct-year.json"):
         # The initial review would be stale once this planned replacement exists.
         pending = store.submit(TASK, 1, fixture("quarter-answer.json"))
-    if pending and pending["revision"] == 2 and pending["candidate"] == fixture("quarter-answer.json"):
-        apply_review(store, table, await review_ticket(pending, table, call))
-        pending = None
-
-    returned = store.revision_request(TASK)
-    if returned is not None:
-        pending = await revise_returned(store, TASK, returned["ticket"]["revision"], table, call,
-                                        model=model, retry_attempt=retry_attempt)
-        if pending is None:
-            raise RuntimeError("A worker still owns this revision, or another worker has already advanced it")
     if pending is not None:
-        apply_review(store, table, await review_ticket(pending, table, call))
-    return store.result(TASK)
+        state = await _resume_review(store, pending, table, call)
+        # Only the deliberately injected quarterly draft is repaired in this same run.
+        if (state["status"] != "revise" or pending["revision"] != 2
+                or pending["candidate"] != fixture("quarter-answer.json")):
+            return state
+
+    # claim_revision checks this exact revision under the write lock. Looking up
+    # the latest return here could silently take another worker's next draft.
+    revision = state["revision"]
+    replacement = await revise_returned(store, TASK, revision, table, call,
+                                         model=model, retry_attempt=retry_attempt)
+    if replacement is None:
+        raise RevisionUnavailable(f"Cannot claim revision {revision}: another worker owns or advanced it")
+    return await _resume_review(store, replacement, table, call)
 
 
 async def run(args):
@@ -295,5 +325,5 @@ if __name__ == "__main__":
         asyncio.run(run(args))
     except UncertainModelCall as error:
         parser.exit(2, f"{error}\nTo authorize the resend, add --retry-attempt {error.attempt} to --resume.\n")
-    except (FileExistsError, ValueError) as error:
+    except (FileExistsError, ValueError, RevisionUnavailable) as error:
         parser.exit(2, f"{error}\n")
