@@ -176,26 +176,44 @@ class ClientRestartTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(existing.read_bytes(), b"keep this file")
 
     async def test_mismatched_initial_manifest_rejected_before_booking(self):
-        rail, meal, _, parking = SOURCE_RECEIPTS
-        mismatched = (rail, meal, Receipt("other-meal", 2000), parking)
-        record = self.directory / "submission.sqlite"
-        saved = prepare_submission(record, mismatched)
+        rail, lunch, dinner, parking = SOURCE_RECEIPTS
+        cases = {
+            "replaced_receipt": (rail, lunch, Receipt("other-meal", 2000), parking),
+            "swapped_amounts": (
+                Receipt(rail.receipt_id, lunch.cents),
+                Receipt(lunch.receipt_id, rail.cents),
+                dinner,
+                parking,
+            ),
+        }
         ledger = self.directory / "claims.sqlite"
         self.assertEqual(ledger_totals(ledger), (0, 0))
         async with AsyncExitStack() as services:
             reporter = await serve_expenses(services, SOURCE_RECEIPTS)
+            requests = []
             booking, attempts = await services.enter_async_context(
-                booking_service(reporter, ledger)
+                booking_service(reporter, ledger, request_hashes=requests)
             )
             reader = await services.enter_async_context(receipt_service(ledger))
-            with self.assertRaises(grpc.aio.AioRpcError) as first:
-                await send_booking_bytes(booking, saved.payload)
-            self.assertEqual(first.exception.code(), grpc.StatusCode.FAILED_PRECONDITION)
-            with self.assertRaises(grpc.aio.AioRpcError) as retry:
-                await recover_submission(record, reader, booking, mismatched)
-            self.assertEqual(retry.exception.code(), grpc.StatusCode.FAILED_PRECONDITION)
-            self.assertEqual(attempts, [])
-        self.assertEqual(ledger_totals(ledger), (0, 0))
+            for name, mismatched in cases.items():
+                with self.subTest(case=name):
+                    record = self.directory / f"{name}.sqlite"
+                    saved = prepare_submission(record, mismatched)
+                    with self.assertRaises(grpc.aio.AioRpcError) as first:
+                        await send_booking_bytes(booking, saved.payload)
+                    self.assertEqual(first.exception.code(), grpc.StatusCode.FAILED_PRECONDITION)
+                    self.assertEqual(ledger_totals(ledger), (0, 0))
+                    with self.assertRaises(grpc.aio.AioRpcError) as retry:
+                        await recover_submission(record, reader, booking, mismatched)
+                    self.assertEqual(retry.exception.code(), grpc.StatusCode.FAILED_PRECONDITION)
+                    self.assertEqual(requests, [hashlib.sha256(saved.payload).hexdigest()] * 2)
+
+                    requests.clear()
+                    changed = await recover_submission(record, reader, booking, SOURCE_RECEIPTS)
+                    self.assertEqual(changed["outcome"]["status"], "conflict")
+                    self.assertEqual(requests, [])
+                    self.assertEqual(attempts, [])
+                    self.assertEqual(ledger_totals(ledger), (0, 0))
 
     async def test_successful_replay_without_a_visible_receipt_is_unknown(self):
         record = self.directory / "submission.sqlite"
