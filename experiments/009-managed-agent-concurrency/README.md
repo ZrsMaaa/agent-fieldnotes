@@ -63,7 +63,12 @@ python audit.py --mode parallel_factory
 python audit.py --mode parallel_shared
 ```
 
-`audit.py` 先把父模型下一轮输入里的调用 ID 和报告逐一配对，再与流式回执核对。每次子 Agent 完成时，回调从当时的 `agent.task` 读取请求财年，记录 `step.output` 返回的完整单元格。本例中每个财年对应唯一的父调用 ID。每个请求必须拿到正确的单元格，并且收到一次与流式回执相同的完成回调。任一条件失败，命令会输出实测 JSON 并以 1 退出。省略 `--mode` 可运行全部五组对照。[验收脚本](audit.py)
+省略 `--mode` 可运行全部五组对照。[验收脚本](audit.py) 在 JSON 中分别报告两项检查，任一项失败时以 1 退出。
+
+- `receipts_match_requests` 按调用 ID 核对父模型下一轮读到的报告（`parent_model_input`）、工具流回执（`parent_receipts`）和财报来源。三处的完整单元格必须一致。
+- `callbacks_match_receipts` 要求每个请求恰好收到一次完成回调，且 `step.output` 中的单元格与该请求的流式回执一致。回调从当时的 `agent.task` 读取财年，本例中每个财年对应唯一的父调用 ID。即使某个请求的回执和回调都缺失，这项检查也会失败。
+
+如果某条记录缺少调用 ID、同一 ID 重复出现，或 ID 与单元格的数量不符，对应的映射显示为 `null`。如果只有父模型读到的两个 ID 对调，第一项检查失败，第二项仍可通过。一次回调未能提供唯一可解析的单元格时，`worker_final_answers` 中该次记录为 `null`，父端回执仍可核对。
 
 | smolagents 版本 | 同一子 Agent 并行取数 | 两个不同子 Agent 同批取数 |
 | --- | --- | --- |

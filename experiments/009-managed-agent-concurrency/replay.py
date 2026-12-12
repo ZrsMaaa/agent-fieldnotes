@@ -141,15 +141,17 @@ class ManagerModel(Model):
         if observation:
             calls = latest_text(messages, MessageRole.TOOL_CALL)
             # smolagents renders its tool-call list as a Python literal in this message.
-            call_ids = [
-                item["id"]
-                for item in literal_eval(calls.removeprefix("Calling tools:\n"))
-            ]
-            if len(set(call_ids)) != len(call_ids):
-                raise ValueError("Duplicate tool call ID in the parent model input")
-            self.received_cells = dict(
-                zip(call_ids, extract_cells(observation), strict=True)
+            parsed_calls = (
+                literal_eval(calls.removeprefix("Calling tools:\n")) if calls else []
             )
+            call_ids = [item.get("id") for item in parsed_calls]
+            reported_cells = extract_cells(observation)
+            if all(call_ids) and len(set(call_ids)) == len(call_ids) == len(
+                reported_cells
+            ):
+                self.received_cells = dict(zip(call_ids, reported_cells, strict=True))
+            else:
+                self.received_cells = None
             return answer(call("finish", "final_answer", answer=observation))
         return answer(
             *(
@@ -182,7 +184,8 @@ def extract_cells(report):
     return [json.loads(match) for match in re.findall(r"CELL=(\{[^\n]*?\})", report)]
 
 
-def run_case(mode, cells, delegate_class=None, *, on_worker_final=None):
+def collect_case(mode, cells, delegate_class=None, *, on_worker_final=None):
+    """Return the stream and model input maps, with None for an unpairable map."""
     if mode not in ("single", *MODES) or set(cells) != set(YEARS):
         raise ValueError("Unknown mode or missing source cells")
     schedule = Schedule(enabled=mode.startswith("parallel_"))
@@ -229,15 +232,26 @@ def run_case(mode, cells, delegate_class=None, *, on_worker_final=None):
         verbosity_level=-1,
     )
     observed = {}
+    stream_valid = True
     for output in manager.run(
         "Look up the requested annual revenue cells.", stream=True
     ):
         if isinstance(output, ToolOutput) and not output.is_final_answer:
-            (cell,) = extract_cells(output.observation)
-            if output.id in observed:
-                raise ValueError(f"Duplicate streamed tool result for {output.id}")
-            observed[output.id] = cell
-    if model.received_cells != observed:
+            receipt_cells = extract_cells(output.observation)
+            if not output.id or output.id in observed or len(receipt_cells) != 1:
+                stream_valid = False
+            else:
+                observed[output.id] = receipt_cells[0]
+    return (observed if stream_valid else None), model.received_cells
+
+
+def run_case(mode, cells, delegate_class=None, *, on_worker_final=None):
+    observed, received = collect_case(
+        mode, cells, delegate_class, on_worker_final=on_worker_final
+    )
+    if observed is None or received is None:
+        raise ValueError("Parent tool call IDs and cells cannot be paired one-to-one")
+    if received != observed:
         raise AssertionError(
             "Parent model input differs from the stream of parent tool outputs"
         )
