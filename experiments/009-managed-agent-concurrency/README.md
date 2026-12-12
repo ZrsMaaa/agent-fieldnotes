@@ -77,4 +77,18 @@ python audit.py --mode parallel_shared
 
 上述四个源码或发布版本各跑了五种模式，每种模式按指定时序复跑 20 批，读数均一致。候选补丁上，父 Agent 单独委派一次时收到 1 次回调。同一步发出两个委派，即使限制为一个执行线程，仍收到 0 次。使用每次新建子 Agent 的工具时，两个任务各收到 1 次。该补丁为同批委派复制子 Agent 时新建了回调注册表，其中只注册了监控回调。[上游主线](https://github.com/huggingface/smolagents/tree/cc4678498680a31d22755137c40b4d62e78c2ff1) · [候选补丁与父提交的差异](https://github.com/huggingface/smolagents/compare/d977b068ff0f71a6ac1fcc6cd1a22b3480e160cd...bdb6fa6fe9a95768c183bef2f7ce625f08b61a0b) · [上游 PR #1957](https://github.com/huggingface/smolagents/pull/1957)
 
-复验某个源码提交时，在装好本例依赖的环境中把 `PYTHONPATH` 指向该提交的 `src` 目录。可先运行 `python -c "import smolagents; print(smolagents.__file__)"` 确认加载路径。父提交和补丁提交的包版本号都是 `1.25.0.dev0`，需要用 Git 提交号区分。
+### 复验历史提交
+
+父提交 `d977b06` 和候选补丁 `bdb6fa6` 都显示为 `1.25.0.dev0`。两者的 `pyproject.toml` 都要求 `huggingface-hub>=0.31.2,<1.0.0`。只设置 `PYTHONPATH` 会沿用当前环境的依赖，发布版环境中的 Hub 2.7.0 超出了这个范围。
+
+为待测提交单独创建并激活 Python 3.13 虚拟环境。清除先前指向其他源码的 `PYTHONPATH`。在本实验目录运行以下命令，将 `/path/to/smolagents` 换成已检出目标提交的仓库根目录。这里直接安装该提交及其声明的依赖，跳过固定发布版的 `requirements.txt`。
+
+```shell
+git -C "/path/to/smolagents" rev-parse HEAD
+python -m pip install -e "/path/to/smolagents" "huggingface-hub==0.36.2"
+python -m pip check
+python -c "import smolagents, huggingface_hub; print(smolagents.__file__, huggingface_hub.__version__)"
+python audit.py
+```
+
+核对提交号、源码加载路径和 Hub 版本。使用 Hub 0.36.2 复跑时，两个提交的五种模式各跑了 20 批，结果与上表一致。两次完整审计均预期以 1 退出，具体失败项见 JSON。
