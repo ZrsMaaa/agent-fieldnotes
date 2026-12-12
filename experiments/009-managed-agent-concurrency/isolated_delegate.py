@@ -1,6 +1,7 @@
 """Expose a fresh smolagents worker for each tool call."""
 
 from collections.abc import Callable
+from typing import ClassVar
 
 from smolagents import Tool, ToolCallingAgent
 
@@ -8,7 +9,7 @@ from smolagents import Tool, ToolCallingAgent
 class IsolatedDelegate(Tool):
     """Run each delegation on the agent returned by a caller-supplied factory."""
 
-    inputs = {
+    inputs: ClassVar[dict[str, dict[str, str | bool | type]]] = {
         "task": {"type": "string", "description": "The task for the delegated agent."},
         "additional_args": {
             "type": "object",
@@ -18,7 +19,9 @@ class IsolatedDelegate(Tool):
     }
     output_type = "string"
 
-    def __init__(self, name: str, description: str, make_agent: Callable[[], ToolCallingAgent]):
+    def __init__(
+        self, name: str, description: str, make_agent: Callable[[], ToolCallingAgent]
+    ):
         self.name = name
         self.description = description
         self.make_agent = make_agent
