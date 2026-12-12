@@ -52,6 +52,27 @@ jobs:
       - run: python -m unittest -v test_model_handoff.AG2HandoffTests
       - run: python reliable_handoff.py
 
+  dbos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Replay with DBOS 3.7.0
+        run: |
+          python -m pip install dbos==3.7.0
+          python -m unittest -v test_dbos_recovery
+      - name: Replay with the pinned keep_messages proposal
+        env:
+          PDM_BUILD_SCM_VERSION: "0.0.0+g26dc5fb"
+        run: |
+          python -m pip install --no-deps "dbos @ https://github.com/ZrsMaaa/dbos-transact-py/archive/26dc5fbf8e052d3e5caa9ce7fc5dbfce4e638843.tar.gz"
+          python -c "from dbos import DBOS; from inspect import signature; assert 'keep_messages' in signature(DBOS.rewind_workflow).parameters"
+          python -m unittest -v test_dbos_recovery
+
   langgraph:
     runs-on: ubuntu-latest
     steps:
