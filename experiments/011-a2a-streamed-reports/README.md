@@ -103,3 +103,21 @@ python -m unittest discover -v
 ```
 
 实验会打印两次真实任务 ID、请求摘要、客户端状态、逐笔复核金额以及两份 SQLite 账本的最终汇总。测试还覆盖相同报销单更换等额凭证、跨单复用凭证、超限、未完成任务、SQLite 大整数和两个独立连接并发重试。
+
+### 用报销单号查回执
+
+提交方收到 `UNAVAILABLE` 时，手里可能只有自己发出的 `claim_id`。能读取记账服务 SQLite 账本的对账人员可以直接查这张单，即使报告服务和记账服务都已关闭。在本目录执行，路径换成记账时使用的账本。
+
+```shell
+python claim_status.py /path/to/claims.sqlite expense-55
+```
+
+命令只用 Python 标准库，以只读方式打开账本。查到已记账的单据时，JSON 包含 `status: "booked"`、`total_cents` 和按凭证编号排序的 `receipts`。这个例子合计 5500 分，`meal-17` 和 `meal-19` 两张 2000 分餐票都保留。
+
+已有账本中查不到这张单时，结果为 `not_found`。这个结果描述查询时已提交的数据。如果记账事务还在进行，可在提交后再查。账本路径错误或缺少凭证表时，命令打印错误并以非零状态退出。
+
+直接运行 `python booking_retry.py` 可以用临时账本复跑。输出中的 `receipt_after_lost_reply` 是第一次提交后、重试前查到的四张凭证。下面的测试只提交一次，关闭两个 gRPC 服务后，再用独立 Python 进程查询同一张单。
+
+```shell
+python -m unittest -v test_booking_retry.BookingRetryTests.test_reconcile_lost_reply_after_both_services_stop
+```

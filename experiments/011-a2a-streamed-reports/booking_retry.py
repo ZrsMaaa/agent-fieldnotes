@@ -14,6 +14,7 @@ from a2a.types import a2a_pb2 as pb
 from a2a.types import a2a_pb2_grpc as rpc
 
 from claim_ledger import book_claim, ledger_totals
+from claim_status import lookup_claim
 from report_review import (
     RPC_METADATA,
     RPC_TIMEOUT,
@@ -183,11 +184,12 @@ async def run_booking_trial(
     reported_receipts: tuple[Receipt, ...] = SOURCE_RECEIPTS,
 ) -> dict:
     """Run with two empty database paths. The reporter stays up across the booking-server restart."""
+    claim_id = "expense-55"
     payload = pb.SendMessageRequest(
         message=pb.Message(
             role=pb.Role.ROLE_USER,
             message_id="submit-55",
-            metadata={"claim_id": "expense-55"},
+            metadata={"claim_id": claim_id},
             parts=[pb.Part(text="Send the expense report.")],
         )
     ).SerializeToString(deterministic=True)
@@ -210,6 +212,7 @@ async def run_booking_trial(
                 )
             after_first = _claim_totals(claims)
 
+        receipt = await asyncio.to_thread(lookup_claim, claims, claim_id)
         restarted = booking_service(reporter, claims, listen=address)
         async with restarted as (retry_address, retry_attempts):
             retry_client = await _send_wire(retry_address, payload)
@@ -227,6 +230,7 @@ async def run_booking_trial(
         "request_sha256": hashlib.sha256(payload).hexdigest(),
         "first_client": first_client,
         "after_first_commit": after_first,
+        "receipt_after_lost_reply": receipt,
         "restart": {
             "component": "booking gRPC server",
             "address": retry_address,

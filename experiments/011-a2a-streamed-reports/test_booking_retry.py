@@ -1,5 +1,8 @@
 import asyncio
+import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -32,6 +35,11 @@ class BookingRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             result["after_first_commit"], {"count": 1, "total_cents": 5500}
         )
+        receipt = result["receipt_after_lost_reply"]
+        self.assertEqual(
+            (receipt["status"], receipt["claim_id"], receipt["total_cents"]),
+            ("booked", first["claim_id"], 5500),
+        )
         self.assertEqual(retry["claim_id"], first["claim_id"])
         self.assertEqual(retry["message_id"], first["message_id"])
         self.assertNotEqual(first["message_id"], first["claim_id"])
@@ -57,6 +65,57 @@ class BookingRetryTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.control)) as control:
             rows = dict(control.execute("SELECT task_id, cents FROM task_bookings"))
         self.assertEqual(rows, {first["task_id"]: 5500, retry["task_id"]: 5500})
+
+    async def test_reconcile_lost_reply_after_both_services_stop(self):
+        claim_id = "expense-55"
+        async with AsyncExitStack() as resources:
+            reporter = await serve_expenses(resources, SOURCE_RECEIPTS)
+            address, attempts = await resources.enter_async_context(
+                booking_service(reporter, self.claims, lose_next_reply=True)
+            )
+            channel = await resources.enter_async_context(
+                grpc.aio.insecure_channel(address)
+            )
+            request = pb.SendMessageRequest(
+                message=pb.Message(
+                    role=pb.Role.ROLE_USER,
+                    message_id="submit-once",
+                    metadata={"claim_id": claim_id},
+                    parts=[pb.Part(text="Send the expense report.")],
+                )
+            )
+            with self.assertRaises(grpc.aio.AioRpcError) as lost:
+                await rpc.A2AServiceStub(channel).SendMessage(
+                    request, metadata=RPC_METADATA, timeout=RPC_TIMEOUT
+                )
+            self.assertEqual(lost.exception.code(), grpc.StatusCode.UNAVAILABLE)
+            self.assertEqual(lost.exception.details(), booking_retry.LOST_REPLY)
+
+        query = Path(__file__).with_name("claim_status.py")
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-I", "-S", str(query), str(self.claims), claim_id],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "status": "booked",
+                "claim_id": claim_id,
+                "total_cents": 5500,
+                "receipts": [
+                    {"receipt_id": "meal-17", "cents": 2000},
+                    {"receipt_id": "meal-19", "cents": 2000},
+                    {"receipt_id": "parking-4", "cents": 500},
+                    {"receipt_id": "rail-104", "cents": 1000},
+                ],
+            },
+        )
+        self.assertEqual([attempt["booking"] for attempt in attempts], ["booked"])
 
     async def test_booking_uses_the_wire_claim_id_even_when_message_ids_change_or_repeat(
         self,
