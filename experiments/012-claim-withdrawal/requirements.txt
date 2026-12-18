@@ -1,0 +1,5 @@
+llama-index-workflows==2.26.1
+llama-agents-dbos==0.7.0
+dbos==2.31.1
+psycopg[binary]==3.3.10
+pgserver==0.1.4
